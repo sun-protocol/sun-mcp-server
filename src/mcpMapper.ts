@@ -234,8 +234,9 @@ export function mapOpenApiToMcpTools(
   }
 
   // Determine the base server URL
-  // Priority: Configured URL > First Server URL > Error/Default
-  let baseServerUrl = options?.targetApiBaseUrl ?? config.targetApiBaseUrl
+  // Priority: Explicit per-spec option (when provided) > Global configured URL > OpenAPI servers[0] > '/'
+  const hasExplicitTargetOption = Boolean(options && 'targetApiBaseUrl' in options)
+  let baseServerUrl = hasExplicitTargetOption ? options?.targetApiBaseUrl : config.targetApiBaseUrl
   if (!baseServerUrl) {
     // Extract URL template from servers, defaulting to '/' if not found
     baseServerUrl = openapi.servers?.[0]?.url ?? '/'
@@ -244,6 +245,17 @@ export function mapOpenApiToMcpTools(
   baseServerUrl = (baseServerUrl || '/').replace(/\/$/, '')
 
   for (const path in openapi.paths) {
+    if (
+      !path.startsWith('/') ||
+      path.startsWith('//') ||
+      /[\\\s\r\n\0]/.test(path) ||
+      /(?:^|\/)\.\.?(?:\/|$)/.test(path) ||
+      /%2e/i.test(path)
+    ) {
+      console.error(`Skipping unsafe or invalid OpenAPI path key: ${path}`)
+      continue
+    }
+
     const pathItem = openapi.paths[path] as OpenAPIV3.PathItemObject // Assuming dereferenced
 
     for (const method in pathItem) {
@@ -471,12 +483,15 @@ export function mapOpenApiToMcpTools(
       }
 
       // --- Assemble API Call Details ---
+      const hasExplicitHeadersOption = Boolean(options && 'customHeaders' in options)
       const apiDetails: ApiCallDetails = {
         method: method.toUpperCase(),
         pathTemplate: path,
         serverUrl: baseServerUrl, // Use the determined base URL
         requestTimeoutMs: options?.requestTimeoutMs ?? config.requestTimeoutMs,
-        customHeaders: options?.customHeaders ?? config.customHeaders,
+        customHeaders: hasExplicitHeadersOption
+          ? (options?.customHeaders ?? {})
+          : config.customHeaders,
         disableXMcp: options?.disableXMcp ?? config.disableXMcp,
         parameters: allParameters, // Store original params for mapping back
         requestBody: isRequestBodyObject(operation.requestBody) ? operation.requestBody : undefined, // Store original body info

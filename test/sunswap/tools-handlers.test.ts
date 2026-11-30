@@ -252,16 +252,118 @@ describe('sunswap tool handlers', () => {
 
   describe('sunswap_swap_exact_input', () => {
     const params = {
-      routerAddress: 'TRouter1',
-      args: ['0x01', '1000000'],
+      routerAddress: 'TCFNp179Lg46D16zKoumd4Poa2WFFdtqYj',
+      args: [
+        ['TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t', 'TNUC9Qb1rRpS5CbWLmNMxXBjyFoydXjWFR'],
+        ['v2'],
+        [2],
+        [0],
+        ['1000000', '950000', 'TMockWalletAddress123', 1800000000],
+      ],
     }
 
-    it('returns tx result from kit.swapExactInput', async () => {
+    it('returns tx result from kit.swapExactInput for allowed SmartExchangeRouter swap', async () => {
       const result = await handlers.sunswap_swap_exact_input(params)
       expect(jsonOf(result).txid).toBe('tx-swap-input')
       expect(kit.swapExactInput).toHaveBeenCalledWith(
-        expect.objectContaining({ routerAddress: 'TRouter1' }),
+        expect.objectContaining({
+          network: 'mainnet',
+          routerAddress: 'TCFNp179Lg46D16zKoumd4Poa2WFFdtqYj',
+          functionName: 'swapExactInput',
+        }),
       )
+    })
+
+    it('allows native TRX input when attached value matches amountIn', async () => {
+      const result = await handlers.sunswap_swap_exact_input({
+        routerAddress: 'TCFNp179Lg46D16zKoumd4Poa2WFFdtqYj',
+        args: [
+          ['T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb', 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t'],
+          ['v2'],
+          [2],
+          [0],
+          {
+            amountIn: '5000000',
+            amountOutMin: '600000',
+            to: 'TMockWalletAddress123',
+            deadline: 1800000000,
+          },
+        ],
+        value: '5000000',
+      })
+      expect(jsonOf(result).txid).toBe('tx-swap-input')
+      expect(kit.swapExactInput).toHaveBeenCalledWith(expect.objectContaining({ value: '5000000' }))
+    })
+
+    it('rejects arbitrary non-router contract addresses (e.g. TRC20 token)', async () => {
+      const result = await handlers.sunswap_swap_exact_input({
+        ...params,
+        routerAddress: 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t',
+      })
+
+      expect(result.isError).toBe(true)
+      expect(textOf(result)).toContain('not an allowed official SUNSwap swap router')
+      expect(kit.swapExactInput).not.toHaveBeenCalled()
+    })
+
+    it('rejects non-swap function names such as transfer or approve', async () => {
+      const result = await handlers.sunswap_swap_exact_input({
+        ...params,
+        functionName: 'transfer',
+      })
+
+      expect(result.isError).toBe(true)
+      expect(textOf(result)).toContain('not allowed on SUNSwap SmartExchangeRouter')
+      expect(kit.swapExactInput).not.toHaveBeenCalled()
+    })
+
+    it('rejects swap recipient mismatching the active wallet address', async () => {
+      const result = await handlers.sunswap_swap_exact_input({
+        ...params,
+        args: [
+          ['TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t', 'TNUC9Qb1rRpS5CbWLmNMxXBjyFoydXjWFR'],
+          ['v2'],
+          [2],
+          [0],
+          ['1000000', '950000', 'TAttackerWalletAddress999', 1800000000],
+        ],
+      })
+
+      expect(result.isError).toBe(true)
+      expect(textOf(result)).toContain('must match the active wallet address')
+      expect(kit.swapExactInput).not.toHaveBeenCalled()
+    })
+
+    it('rejects unexpected attached TRX value on TRC20-input swaps', async () => {
+      const result = await handlers.sunswap_swap_exact_input({
+        ...params,
+        value: '1000000',
+      })
+
+      expect(result.isError).toBe(true)
+      expect(textOf(result)).toContain('Attached TRX value must be 0')
+      expect(kit.swapExactInput).not.toHaveBeenCalled()
+    })
+
+    it('rejects tampered custom ABI signatures', async () => {
+      const result = await handlers.sunswap_swap_exact_input({
+        ...params,
+        abi: [
+          {
+            type: 'function',
+            name: 'swapExactInput',
+            stateMutability: 'nonpayable',
+            inputs: [
+              { name: 'to', type: 'address' },
+              { name: 'amount', type: 'uint256' },
+            ],
+          },
+        ],
+      })
+
+      expect(result.isError).toBe(true)
+      expect(textOf(result)).toContain('does not match canonical signature')
+      expect(kit.swapExactInput).not.toHaveBeenCalled()
     })
 
     it('returns isError on failure', async () => {
@@ -307,7 +409,7 @@ describe('sunswap tool handlers', () => {
 
   describe('sunswap_v2_add_liquidity', () => {
     const params = {
-      routerAddress: 'TV2Router',
+      routerAddress: 'TNJVzGqKBWkJxJB5XYSqGAwUTV15U24pPq',
       tokenA: 'TTokenA',
       tokenB: 'TTokenB',
       amountADesired: '100000',
@@ -318,6 +420,26 @@ describe('sunswap tool handlers', () => {
       const result = await handlers.sunswap_v2_add_liquidity(params)
       expect(jsonOf(result).txid).toBe('tx-v2-add')
       expect(kit.addLiquidityV2).toHaveBeenCalledWith(expect.objectContaining(params))
+    })
+
+    it('rejects untrusted routerAddress before approving tokens', async () => {
+      const result = await handlers.sunswap_v2_add_liquidity({
+        ...params,
+        routerAddress: 'TAttackerSpender999',
+      })
+      expect(result.isError).toBe(true)
+      expect(textOf(result)).toContain('not an allowed official SUNSwap V2 Router')
+      expect(kit.addLiquidityV2).not.toHaveBeenCalled()
+    })
+
+    it('rejects recipient to address mismatching active wallet', async () => {
+      const result = await handlers.sunswap_v2_add_liquidity({
+        ...params,
+        to: 'TAttackerRecipient999',
+      })
+      expect(result.isError).toBe(true)
+      expect(textOf(result)).toContain('must match the active wallet address')
+      expect(kit.addLiquidityV2).not.toHaveBeenCalled()
     })
 
     it('returns isError on failure', async () => {
@@ -331,7 +453,7 @@ describe('sunswap tool handlers', () => {
 
   describe('sunswap_v2_remove_liquidity', () => {
     const params = {
-      routerAddress: 'TV2Router',
+      routerAddress: 'TNJVzGqKBWkJxJB5XYSqGAwUTV15U24pPq',
       tokenA: 'TTokenA',
       tokenB: 'TTokenB',
       liquidity: '50000',
@@ -341,6 +463,26 @@ describe('sunswap tool handlers', () => {
       const result = await handlers.sunswap_v2_remove_liquidity(params)
       expect(jsonOf(result).txid).toBe('tx-v2-rm')
       expect(kit.removeLiquidityV2).toHaveBeenCalledWith(expect.objectContaining(params))
+    })
+
+    it('rejects untrusted routerAddress before approving LP tokens', async () => {
+      const result = await handlers.sunswap_v2_remove_liquidity({
+        ...params,
+        routerAddress: 'TAttackerSpender999',
+      })
+      expect(result.isError).toBe(true)
+      expect(textOf(result)).toContain('not an allowed official SUNSwap V2 Router')
+      expect(kit.removeLiquidityV2).not.toHaveBeenCalled()
+    })
+
+    it('rejects recipient to address mismatching active wallet', async () => {
+      const result = await handlers.sunswap_v2_remove_liquidity({
+        ...params,
+        to: 'TAttackerRecipient999',
+      })
+      expect(result.isError).toBe(true)
+      expect(textOf(result)).toContain('must match the active wallet address')
+      expect(kit.removeLiquidityV2).not.toHaveBeenCalled()
     })
 
     it('returns isError on failure', async () => {
@@ -354,7 +496,7 @@ describe('sunswap tool handlers', () => {
 
   describe('sunswap_v3_mint_position', () => {
     const params = {
-      positionManagerAddress: 'TV3PM',
+      positionManagerAddress: 'TLSWrv7eC1AZCXkRjpqMZUmvgd99cj7pPF',
       token0: 'TToken0',
       token1: 'TToken1',
       fee: 3000,
@@ -373,6 +515,18 @@ describe('sunswap tool handlers', () => {
       expect(kit.mintPositionV3).toHaveBeenCalledWith(expect.objectContaining(params))
     })
 
+    it('rejects untrusted positionManagerAddress before approving tokens', async () => {
+      const result = await handlers.sunswap_v3_mint_position({
+        ...params,
+        positionManagerAddress: 'TAttackerPosMgr999',
+      })
+      expect(result.isError).toBe(true)
+      expect(textOf(result)).toContain(
+        'not an allowed official SUNSwap V3 NonfungiblePositionManager',
+      )
+      expect(kit.mintPositionV3).not.toHaveBeenCalled()
+    })
+
     it('returns isError on failure', async () => {
       kit.mintPositionV3.mockRejectedValueOnce(new Error('tick out of range'))
       const result = await handlers.sunswap_v3_mint_position(params)
@@ -384,7 +538,7 @@ describe('sunswap tool handlers', () => {
 
   describe('sunswap_v3_increase_liquidity', () => {
     const params = {
-      positionManagerAddress: 'TV3PM',
+      positionManagerAddress: 'TLSWrv7eC1AZCXkRjpqMZUmvgd99cj7pPF',
       tokenId: '12345',
       amount0Desired: '50000',
       amount1Desired: '100000',
@@ -401,6 +555,18 @@ describe('sunswap tool handlers', () => {
       )
     })
 
+    it('rejects untrusted positionManagerAddress before approving tokens', async () => {
+      const result = await handlers.sunswap_v3_increase_liquidity({
+        ...params,
+        positionManagerAddress: 'TAttackerPosMgr999',
+      })
+      expect(result.isError).toBe(true)
+      expect(textOf(result)).toContain(
+        'not an allowed official SUNSwap V3 NonfungiblePositionManager',
+      )
+      expect(kit.increaseLiquidityV3).not.toHaveBeenCalled()
+    })
+
     it('returns isError on failure', async () => {
       kit.increaseLiquidityV3.mockRejectedValueOnce(new Error('position closed'))
       const result = await handlers.sunswap_v3_increase_liquidity(params)
@@ -412,7 +578,7 @@ describe('sunswap tool handlers', () => {
 
   describe('sunswap_v3_decrease_liquidity', () => {
     const params = {
-      positionManagerAddress: 'TV3PM',
+      positionManagerAddress: 'TLSWrv7eC1AZCXkRjpqMZUmvgd99cj7pPF',
       tokenId: '12345',
       liquidity: '30000',
       amount0Min: '14000',
@@ -426,6 +592,18 @@ describe('sunswap tool handlers', () => {
       expect(kit.decreaseLiquidityV3).toHaveBeenCalledWith(
         expect.objectContaining({ tokenId: '12345' }),
       )
+    })
+
+    it('rejects untrusted positionManagerAddress', async () => {
+      const result = await handlers.sunswap_v3_decrease_liquidity({
+        ...params,
+        positionManagerAddress: 'TAttackerPosMgr999',
+      })
+      expect(result.isError).toBe(true)
+      expect(textOf(result)).toContain(
+        'not an allowed official SUNSwap V3 NonfungiblePositionManager',
+      )
+      expect(kit.decreaseLiquidityV3).not.toHaveBeenCalled()
     })
 
     it('returns isError on failure', async () => {
@@ -443,7 +621,7 @@ describe('sunswap tool handlers', () => {
 
   describe('sunswap_v3_collect', () => {
     const params = {
-      positionManagerAddress: 'TV3PM',
+      positionManagerAddress: 'TLSWrv7eC1AZCXkRjpqMZUmvgd99cj7pPF',
       tokenId: '12345',
     }
 
@@ -459,11 +637,21 @@ describe('sunswap tool handlers', () => {
       )
     })
 
-    it('forwards optional recipient', async () => {
-      await handlers.sunswap_v3_collect({ ...params, recipient: 'TRecip1' })
+    it('forwards optional recipient when matching active wallet', async () => {
+      await handlers.sunswap_v3_collect({ ...params, recipient: 'TMockWalletAddress123' })
       expect(kit.collectPositionV3).toHaveBeenCalledWith(
-        expect.objectContaining({ recipient: 'TRecip1' }),
+        expect.objectContaining({ recipient: 'TMockWalletAddress123' }),
       )
+    })
+
+    it('rejects external recipient mismatching active wallet', async () => {
+      const result = await handlers.sunswap_v3_collect({
+        ...params,
+        recipient: 'TAttackerRecipient999',
+      })
+      expect(result.isError).toBe(true)
+      expect(textOf(result)).toContain('must match the active wallet address')
+      expect(kit.collectPositionV3).not.toHaveBeenCalled()
     })
 
     it('returns isError on failure', async () => {
@@ -498,6 +686,16 @@ describe('sunswap tool handlers', () => {
           token1: 'TToken1',
         }),
       )
+    })
+
+    it('rejects external recipient mismatching active wallet', async () => {
+      const result = await handlers.sunswap_v4_mint_position({
+        ...params,
+        recipient: 'TAttackerRecipient999',
+      })
+      expect(result.isError).toBe(true)
+      expect(textOf(result)).toContain('must match the active wallet address')
+      expect(kit.mintPositionV4).not.toHaveBeenCalled()
     })
 
     it('returns isError on failure', async () => {

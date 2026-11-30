@@ -4,9 +4,14 @@ const http = require('node:http')
 const { LATEST_PROTOCOL_VERSION } = require('@modelcontextprotocol/sdk/types.js')
 const { normalizeMcpPath } = require('../dist/utils/mcpPath.js')
 
+let resolveHealthcheckTarget
+try {
+  ;({ resolveHealthcheckTarget } = require('../dist/utils/healthcheckProbe.js'))
+} catch {
+  ;({ resolveHealthcheckTarget } = require('../src/utils/healthcheckProbe'))
+}
+
 const host = '127.0.0.1'
-const port = Number.parseInt(process.env.MCP_SERVER_PORT || '8080', 10)
-const mcpPath = normalizeMcpPath(process.env.MCP_SERVER_PATH)
 const HEALTHCHECK_ID = 'healthcheck'
 const MAX_RESPONSE_BYTES = 64 * 1024
 
@@ -57,7 +62,8 @@ function createHealthcheckHeaders(body, rawAuthToken = process.env.MCP_AUTH_TOKE
   }
 }
 
-function runHealthcheck(exit = process.exit) {
+function runHealthcheck(exit = process.exit, targetOptions) {
+  const target = resolveHealthcheckTarget(targetOptions)
   const body = createHealthcheckBody()
   let settled = false
   const finish = (healthy) => {
@@ -69,11 +75,11 @@ function runHealthcheck(exit = process.exit) {
   const request = http.request(
     {
       host,
-      port,
-      path: mcpPath,
+      port: target.port,
+      path: normalizeMcpPath(target.mcpPath),
       method: 'POST',
       timeout: 4000,
-      headers: createHealthcheckHeaders(body),
+      headers: createHealthcheckHeaders(body, target.authToken ?? ''),
     },
     (response) => {
       const chunks = []
@@ -108,6 +114,7 @@ module.exports = {
   createHealthcheckBody,
   createHealthcheckHeaders,
   isValidHealthcheckResponse,
+  resolveHealthcheckTarget,
   runHealthcheck,
 }
 

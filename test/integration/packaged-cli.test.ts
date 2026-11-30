@@ -64,4 +64,121 @@ describe('packaged CLI', () => {
       fs.rmSync(packageDirectory, { recursive: true, force: true })
     }
   })
+
+  it('lets TARGET_API_BASE_URL override bundled config targetUrl so custom gateway credentials do not go to open.sun.io', () => {
+    const originalArgv = process.argv
+    const originalEnv = { ...process.env }
+
+    try {
+      process.argv = ['node', 'cli.js']
+      process.env.TARGET_API_BASE_URL = 'https://custom-gateway.internal'
+      process.env.CUSTOM_HEADERS = JSON.stringify({ Authorization: 'Bearer gw-secret' })
+      delete process.env.CONFIG_FILE
+
+      let loadedConfig: any
+      jest.isolateModules(() => {
+        loadedConfig = require('../../src/config').config
+      })
+
+      expect(loadedConfig.targetApiBaseUrl).toBe('https://custom-gateway.internal')
+      expect(loadedConfig.specConfigs).toHaveLength(1)
+      expect(loadedConfig.specConfigs[0].targetApiBaseUrl).toBe('https://custom-gateway.internal')
+      expect(loadedConfig.specConfigs[0].customHeaders.Authorization).toBe('Bearer gw-secret')
+    } finally {
+      process.argv = originalArgv
+      process.env = originalEnv
+    }
+  })
+
+  it('lets --targetUrl override an explicit single-spec targetUrl in a custom config file', () => {
+    const originalArgv = process.argv
+    const originalEnv = { ...process.env }
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sun-mcp-single-spec-'))
+    const tempConfigPath = path.join(tempDir, 'single-spec.json')
+
+    fs.writeFileSync(
+      tempConfigPath,
+      JSON.stringify({
+        specs: [
+          {
+            name: 'sunio-open-api',
+            spec: path.join(projectRoot, 'specs/sunio-open-api.json'),
+            targetUrl: 'https://open.sun.io',
+          },
+        ],
+      }),
+    )
+
+    try {
+      process.argv = [
+        'node',
+        'cli.js',
+        '--config',
+        tempConfigPath,
+        '--targetUrl',
+        'https://cli-gateway.internal',
+      ]
+      delete process.env.TARGET_API_BASE_URL
+
+      let loadedConfig: any
+      jest.isolateModules(() => {
+        loadedConfig = require('../../src/config').config
+      })
+
+      expect(loadedConfig.targetApiBaseUrl).toBe('https://cli-gateway.internal')
+      expect(loadedConfig.specConfigs[0].targetApiBaseUrl).toBe('https://cli-gateway.internal')
+    } finally {
+      process.argv = originalArgv
+      process.env = originalEnv
+      fs.rmSync(tempDir, { recursive: true, force: true })
+    }
+  })
+
+  it('does not leak specs[0] targetUrl or per-spec headers into global config in multi-spec deployments', () => {
+    const originalArgv = process.argv
+    const originalEnv = { ...process.env }
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sun-mcp-multi-spec-'))
+    const tempConfigPath = path.join(tempDir, 'multi-spec.json')
+
+    fs.writeFileSync(
+      tempConfigPath,
+      JSON.stringify({
+        specs: [
+          {
+            name: 'upstream-a',
+            spec: path.join(projectRoot, 'specs/sunio-open-api.json'),
+            targetUrl: 'https://upstream-a.internal',
+            headers: { 'X-Upstream-A': 'secret-a' },
+          },
+          {
+            name: 'upstream-b',
+            spec: path.join(projectRoot, 'specs/sunio-open-api.json'),
+            headers: { Authorization: 'Bearer secret-b' },
+          },
+        ],
+      }),
+    )
+
+    try {
+      process.argv = ['node', 'cli.js', '--config', tempConfigPath]
+      delete process.env.TARGET_API_BASE_URL
+
+      let loadedConfig: any
+      jest.isolateModules(() => {
+        loadedConfig = require('../../src/config').config
+      })
+
+      expect(loadedConfig.specConfigs).toHaveLength(2)
+      expect(loadedConfig.specConfigs[0].targetApiBaseUrl).toBe('https://upstream-a.internal')
+      expect(loadedConfig.specConfigs[1].targetApiBaseUrl).toBeUndefined()
+      expect(loadedConfig.targetApiBaseUrl).toBe('')
+      expect(loadedConfig.customHeaders['X-Upstream-A']).toBeUndefined()
+      expect(loadedConfig.specConfigs[1].customHeaders.Authorization).toBe('Bearer secret-b')
+      expect(loadedConfig.specConfigs[1].customHeaders['X-Upstream-A']).toBeUndefined()
+    } finally {
+      process.argv = originalArgv
+      process.env = originalEnv
+      fs.rmSync(tempDir, { recursive: true, force: true })
+    }
+  })
 })

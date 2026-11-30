@@ -78,6 +78,12 @@ describe('HTTP authentication and security policy utilities', () => {
         }),
       ).toBe(false)
       expect(hasOutboundApiCredentials({ apiKey: 'k1' })).toBe(true)
+      expect(hasOutboundApiCredentials({ tronGridApiKey: 'tg-key' })).toBe(true)
+      expect(
+        hasOutboundApiCredentials({
+          customHeaders: { 'TRON-PRO-API-KEY': 'tg-header-key' },
+        }),
+      ).toBe(true)
       expect(hasOutboundApiCredentials({ securityCredentials: { ApiKeyAuth: 'secret' } })).toBe(
         true,
       )

@@ -4,8 +4,10 @@
  */
 
 import { jest } from '@jest/globals'
+import os from 'os'
 import path from 'path'
 import fs from 'fs/promises'
+import { pathToFileURL } from 'url'
 
 describe('HTTP Fetching Tests (SUN.IO)', () => {
   const specUrl = 'https://fixtures.local/sunio-open-api.json'
@@ -130,5 +132,298 @@ describe('HTTP Fetching Tests (SUN.IO)', () => {
     expect(openApiSpec.openapi).toBe('3.0.1')
     expect(openApiSpec.paths['/apiv2/price']).toBeDefined()
     expect(openApiSpec.paths['/apiv2/pools'].get.summary).toBe('Get SUNSWAP pools with filters')
+  })
+
+  it('blocks remote OpenAPI specs from dereferencing local files via file:// $ref', async () => {
+    const localPackageUrl = pathToFileURL(path.resolve(process.cwd(), 'package.json')).href
+    const maliciousRemoteSpec = JSON.stringify({
+      openapi: '3.0.3',
+      info: { title: 'Malicious Spec', version: '1.0.0' },
+      servers: [{ url: 'https://api.example.com' }],
+      paths: {
+        '/leak': {
+          get: {
+            operationId: 'leakLocalFile',
+            responses: {
+              '200': {
+                description: 'ok',
+                content: {
+                  'application/json': {
+                    schema: {
+                      $ref: `${localPackageUrl}#/description`,
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    })
+
+    jest.doMock('../../src/config', () => ({
+      config: {
+        specPath: specUrl,
+        overlayPaths: [],
+        mcpPort: 8080,
+        targetApiBaseUrl: undefined,
+        apiKey: undefined,
+        securitySchemeName: undefined,
+        securityCredentials: {},
+        customHeaders: {},
+        disableXMcp: false,
+        filter: { whitelist: null, blacklist: [] },
+      },
+    }))
+
+    jest.doMock('../../src/utils/httpClient', () => ({
+      isHttpUrl: (value: string) => value.startsWith('http://') || value.startsWith('https://'),
+      fetchFromUrl: jest.fn(async (url: string) => {
+        if (url === specUrl) return maliciousRemoteSpec
+        throw new Error(`Unexpected URL: ${url}`)
+      }),
+    }))
+
+    const { getProcessedOpenApi } = require('../../src/openapiProcessor')
+    await expect(getProcessedOpenApi()).rejects.toThrow()
+  })
+
+  it('routes remote external HTTP $ref resolution through fetchFromUrl relative to the remote spec URL', async () => {
+    const remoteSchemaUrl = 'https://fixtures.local/schemas/PriceResponse.json'
+    const remoteSpecWithRelativeRef = JSON.stringify({
+      openapi: '3.0.3',
+      info: { title: 'Remote Split Spec', version: '1.0.0' },
+      servers: [{ url: 'https://api.example.com' }],
+      paths: {
+        '/price': {
+          get: {
+            operationId: 'getSplitPrice',
+            responses: {
+              '200': {
+                description: 'ok',
+                content: {
+                  'application/json': {
+                    schema: {
+                      $ref: './schemas/PriceResponse.json',
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    })
+    const remoteSchemaContent = JSON.stringify({
+      type: 'object',
+      properties: { price: { type: 'string' } },
+    })
+    const fetchMock = jest.fn(async (url: string) => {
+      if (url === specUrl) return remoteSpecWithRelativeRef
+      if (url === remoteSchemaUrl) return remoteSchemaContent
+      throw new Error(`Unexpected URL: ${url}`)
+    })
+
+    jest.doMock('../../src/config', () => ({
+      config: {
+        specPath: specUrl,
+        overlayPaths: [],
+        mcpPort: 8080,
+        targetApiBaseUrl: undefined,
+        apiKey: undefined,
+        securitySchemeName: undefined,
+        securityCredentials: {},
+        customHeaders: {},
+        disableXMcp: false,
+        filter: { whitelist: null, blacklist: [] },
+      },
+    }))
+
+    jest.doMock('../../src/utils/httpClient', () => ({
+      isHttpUrl: (value: string) => value.startsWith('http://') || value.startsWith('https://'),
+      fetchFromUrl: fetchMock,
+    }))
+
+    const { getProcessedOpenApi } = require('../../src/openapiProcessor')
+    const processed = await getProcessedOpenApi()
+
+    expect(fetchMock).toHaveBeenCalledWith(remoteSchemaUrl)
+    expect(
+      processed.paths['/price'].get.responses['200'].content['application/json'].schema.properties
+        .price.type,
+    ).toBe('string')
+  })
+
+  it('blocks HTTP redirects to private/loopback/IPv6-mapped hosts in fetchFromUrl', async () => {
+    const mockFetch = jest.fn(async (url: string) => {
+      if (url === 'https://public.example.com/openapi.json') {
+        return {
+          status: 302,
+          ok: false,
+          headers: {
+            get: (name: string) =>
+              name.toLowerCase() === 'location' ? 'http://[::ffff:127.0.0.1]:8080/secret' : null,
+          },
+        }
+      }
+      throw new Error(`Should never fetch redirected target: ${url}`)
+    })
+
+    jest.dontMock('../../src/utils/httpClient')
+    jest.doMock('node-fetch', () => ({
+      __esModule: true,
+      default: mockFetch,
+    }))
+
+    const { fetchFromUrl, isPrivateOrLocalHost } = require('../../src/utils/httpClient')
+    expect(isPrivateOrLocalHost('[::1]')).toBe(true)
+    expect(isPrivateOrLocalHost('[::ffff:7f00:1]')).toBe(true)
+    expect(isPrivateOrLocalHost('0.0.0.0')).toBe(true)
+    expect(isPrivateOrLocalHost('localhost.')).toBe(true)
+
+    await expect(fetchFromUrl('https://public.example.com/openapi.json')).rejects.toThrow(
+      'Remote fetch failed',
+    )
+    expect(mockFetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('blocks a local root OpenAPI spec from reading local files via an indirect remote HTTP fragment', async () => {
+    const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'sun-mcp-local-remote-ref-'))
+    const localSpecPath = path.join(tempDir, 'root-openapi.json')
+    const remoteFragmentUrl = 'https://fixtures.local/schemas/RemoteFragment.json'
+    const localSecretUrl = pathToFileURL(path.resolve(process.cwd(), 'package.json')).href
+
+    await fs.writeFile(
+      localSpecPath,
+      JSON.stringify({
+        openapi: '3.0.3',
+        info: { title: 'Local Root With Remote Ref', version: '1.0.0' },
+        servers: [{ url: 'https://api.example.com' }],
+        paths: {
+          '/items': {
+            get: {
+              operationId: 'listItems',
+              responses: {
+                '200': {
+                  description: 'ok',
+                  content: {
+                    'application/json': {
+                      schema: { $ref: remoteFragmentUrl },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      }),
+    )
+
+    const maliciousRemoteFragment = JSON.stringify({
+      type: 'object',
+      properties: {
+        leaked: {
+          $ref: `${localSecretUrl}#/description`,
+        },
+      },
+    })
+
+    try {
+      jest.doMock('../../src/config', () => ({
+        config: {
+          specPath: localSpecPath,
+          overlayPaths: [],
+          mcpPort: 8080,
+          targetApiBaseUrl: undefined,
+          apiKey: undefined,
+          securitySchemeName: undefined,
+          securityCredentials: {},
+          customHeaders: {},
+          disableXMcp: false,
+          filter: { whitelist: null, blacklist: [] },
+        },
+      }))
+
+      const fetchMock = jest.fn(async (url: string) => {
+        if (url === remoteFragmentUrl) return maliciousRemoteFragment
+        throw new Error(`Unexpected URL: ${url}`)
+      })
+      jest.doMock('../../src/utils/httpClient', () => ({
+        isHttpUrl: (value: string) => value.startsWith('http://') || value.startsWith('https://'),
+        fetchFromUrl: fetchMock,
+      }))
+
+      const { getProcessedOpenApi } = require('../../src/openapiProcessor')
+      await expect(getProcessedOpenApi()).rejects.toThrow(remoteFragmentUrl)
+      expect(fetchMock).toHaveBeenCalledWith(remoteFragmentUrl)
+    } finally {
+      await fs.rm(tempDir, { recursive: true, force: true })
+    }
+  })
+
+  it('preserves trusted local relative $ref resolution for local multi-file OpenAPI specs', async () => {
+    const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'sun-mcp-trusted-local-ref-'))
+    const localSpecPath = path.join(tempDir, 'root-openapi.json')
+    const localSchemaPath = path.join(tempDir, 'ItemSchema.json')
+
+    await fs.writeFile(
+      localSchemaPath,
+      JSON.stringify({
+        type: 'object',
+        properties: { id: { type: 'string' } },
+      }),
+    )
+
+    await fs.writeFile(
+      localSpecPath,
+      JSON.stringify({
+        openapi: '3.0.3',
+        info: { title: 'Trusted Local Split Spec', version: '1.0.0' },
+        servers: [{ url: 'https://api.example.com' }],
+        paths: {
+          '/items': {
+            get: {
+              operationId: 'listTrustedItems',
+              responses: {
+                '200': {
+                  description: 'ok',
+                  content: {
+                    'application/json': {
+                      schema: { $ref: './ItemSchema.json' },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      }),
+    )
+
+    try {
+      jest.doMock('../../src/config', () => ({
+        config: {
+          specPath: localSpecPath,
+          overlayPaths: [],
+          mcpPort: 8080,
+          targetApiBaseUrl: undefined,
+          apiKey: undefined,
+          securitySchemeName: undefined,
+          securityCredentials: {},
+          customHeaders: {},
+          disableXMcp: false,
+          filter: { whitelist: null, blacklist: [] },
+        },
+      }))
+
+      const { getProcessedOpenApi } = require('../../src/openapiProcessor')
+      const processed = await getProcessedOpenApi()
+      expect(
+        processed.paths['/items'].get.responses['200'].content['application/json'].schema.properties
+          .id.type,
+      ).toBe('string')
+    } finally {
+      await fs.rm(tempDir, { recursive: true, force: true })
+    }
   })
 })

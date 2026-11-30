@@ -9,17 +9,54 @@ import type { TronWeb } from 'tronweb'
 
 export type { Wallet }
 
+const TRON_CAIP2_BY_ALIAS: Record<string, string> = {
+  mainnet: 'tron:728126428',
+  tron: 'tron:728126428',
+  trx: 'tron:728126428',
+  nile: 'tron:3448148188',
+  testnet: 'tron:3448148188',
+  shasta: 'tron:2494104990',
+}
+
+const SUNKIT_NETWORK_BY_CAIP2: Record<string, string> = {
+  'tron:728126428': 'mainnet',
+  'tron:3448148188': 'nile',
+  'tron:2494104990': 'shasta',
+}
+
+export function toSunKitNetworkName(network?: string): string {
+  const raw = (network ?? process.env.TRON_NETWORK ?? 'mainnet').trim()
+  if (!raw) return 'mainnet'
+  return SUNKIT_NETWORK_BY_CAIP2[raw] ?? raw
+}
+
+export function toCanonicalTronCaip2Network(network?: string): string {
+  const raw = (network ?? process.env.TRON_NETWORK ?? 'mainnet').trim()
+  if (!raw) return TRON_CAIP2_BY_ALIAS.mainnet
+  if (/^tron:[1-9]\d{0,31}$/.test(raw)) {
+    return raw
+  }
+  const mapped = TRON_CAIP2_BY_ALIAS[raw.toLowerCase()]
+  if (mapped) {
+    return mapped
+  }
+  throw new Error(
+    `Unsupported TRON network "${raw}". Expected mainnet, nile, shasta, or canonical CAIP-2 tron:<chainId>.`,
+  )
+}
+
 let _wallet: Wallet | null = null
 
 export function resetWallet(): void {
   _wallet = null
 }
 
-export async function initWallet(): Promise<void> {
+export async function initWallet(network?: string): Promise<void> {
   _wallet = null
   try {
-    const provider = resolveWalletProvider({ network: 'tron' })
-    const activeWallet = await provider.getActiveWallet()
+    const canonicalNetwork = toCanonicalTronCaip2Network(network)
+    const provider = resolveWalletProvider({ network: canonicalNetwork })
+    const activeWallet = await provider.getActiveWallet(canonicalNetwork)
     if (activeWallet === null || activeWallet === undefined) {
       _wallet = null
       return

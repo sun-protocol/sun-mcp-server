@@ -8,6 +8,505 @@ export interface SunswapToolsDeps {
   kit: SunKit
 }
 
+const NATIVE_TRX_ADDRESSES: ReadonlySet<string> = new Set([
+  'T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb',
+  '0x0000000000000000000000000000000000000000',
+])
+
+type SwapRouterKind = 'smart' | 'v2' | 'v3'
+
+const ALLOWED_SWAP_ROUTERS_BY_NETWORK: Record<
+  'mainnet' | 'nile',
+  ReadonlyMap<string, SwapRouterKind>
+> = {
+  mainnet: new Map<string, SwapRouterKind>([
+    ['TCFNp179Lg46D16zKoumd4Poa2WFFdtqYj', 'smart'], // SUNSwap SmartExchangeRouter
+    ['TQAvWQpT9H916GckwWDJNhYZvQMkuRL7PN', 'v3'], // SUNSwap V3 SwapRouter
+    ['TNJVzGqKBWkJxJB5XYSqGAwUTV15U24pPq', 'v2'], // SUNSwap V2 Router (sun-kit)
+    ['TKzxdSv2FZKQrEqkKVgp5DcwEXBEKMg2Ax', 'v2'], // SUNSwap V2 Router
+  ]),
+  nile: new Map<string, SwapRouterKind>([
+    ['TB6xBCixqRPUSKiXb45ky1GhChFJ7qrfFj', 'smart'], // SUNSwap Nile SmartExchangeRouter
+    ['TFVisXFaijZfeyeSjCEVkHfex7HGdTxzF9', 'smart'], // SUNSwap Nile SmartExchangeRouter
+    ['TMn1qrmYUMSTXo9babrJLzepKZoPC7M6Sy', 'v2'], // SUNSwap Nile V2 Router
+  ]),
+}
+
+const V2_TOKEN_IN_SWAP_FUNCTIONS: ReadonlySet<string> = new Set([
+  'swapExactTokensForTokens',
+  'swapExactTokensForTokensSupportingFeeOnTransferTokens',
+  'swapExactTokensForTRX',
+  'swapExactTokensForTRXSupportingFeeOnTransferTokens',
+  'swapExactTokensForETH',
+  'swapExactTokensForETHSupportingFeeOnTransferTokens',
+])
+
+const V2_TRX_IN_SWAP_FUNCTIONS: ReadonlySet<string> = new Set([
+  'swapExactTRXForTokens',
+  'swapExactTRXForTokensSupportingFeeOnTransferTokens',
+  'swapExactETHForTokens',
+  'swapExactETHForTokensSupportingFeeOnTransferTokens',
+])
+
+const CANONICAL_SWAP_SELECTORS: Readonly<Record<string, string>> = {
+  swapExactInput:
+    'swapExactInput(address[],string[],uint256[],uint24[],(uint256,uint256,address,uint256))',
+  exactInput: 'exactInput((bytes,address,uint256,uint256,uint256))',
+  exactInputSingle:
+    'exactInputSingle((address,address,uint24,address,uint256,uint256,uint256,uint160))',
+  swapExactTokensForTokens: 'swapExactTokensForTokens(uint256,uint256,address[],address,uint256)',
+  swapExactTokensForTokensSupportingFeeOnTransferTokens:
+    'swapExactTokensForTokensSupportingFeeOnTransferTokens(uint256,uint256,address[],address,uint256)',
+  swapExactTokensForTRX: 'swapExactTokensForTRX(uint256,uint256,address[],address,uint256)',
+  swapExactTokensForTRXSupportingFeeOnTransferTokens:
+    'swapExactTokensForTRXSupportingFeeOnTransferTokens(uint256,uint256,address[],address,uint256)',
+  swapExactTokensForETH: 'swapExactTokensForETH(uint256,uint256,address[],address,uint256)',
+  swapExactTokensForETHSupportingFeeOnTransferTokens:
+    'swapExactTokensForETHSupportingFeeOnTransferTokens(uint256,uint256,address[],address,uint256)',
+  swapExactTRXForTokens: 'swapExactTRXForTokens(uint256,address[],address,uint256)',
+  swapExactTRXForTokensSupportingFeeOnTransferTokens:
+    'swapExactTRXForTokensSupportingFeeOnTransferTokens(uint256,address[],address,uint256)',
+  swapExactETHForTokens: 'swapExactETHForTokens(uint256,address[],address,uint256)',
+  swapExactETHForTokensSupportingFeeOnTransferTokens:
+    'swapExactETHForTokensSupportingFeeOnTransferTokens(uint256,address[],address,uint256)',
+}
+
+function normalizeSwapRouterNetwork(network?: string): 'mainnet' | 'nile' {
+  const raw = (network ?? 'mainnet').trim().toLowerCase()
+  if (!raw || raw === 'mainnet' || raw === 'tron' || raw === 'trx' || raw === 'tron:728126428') {
+    return 'mainnet'
+  }
+  if (raw === 'nile' || raw === 'testnet' || raw === 'tron:3448148188') {
+    return 'nile'
+  }
+  throw new Error(`Unsupported network "${network}". Supported networks: mainnet, nile.`)
+}
+
+function parseUintValue(value: unknown, fieldName: string): bigint {
+  if (typeof value === 'bigint') {
+    if (value < 0n) {
+      throw new Error(`${fieldName} must be a non-negative integer.`)
+    }
+    return value
+  }
+  if (typeof value === 'number') {
+    if (!Number.isSafeInteger(value) || value < 0) {
+      throw new Error(`${fieldName} must be a non-negative safe integer.`)
+    }
+    return BigInt(value)
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (!/^\d+$/.test(trimmed)) {
+      throw new Error(`${fieldName} must be a non-negative integer string.`)
+    }
+    return BigInt(trimmed)
+  }
+  throw new Error(`${fieldName} must be a non-negative integer.`)
+}
+
+function assertNonEmptyAddressArray(value: unknown, fieldName: string, minLength = 2): string[] {
+  if (!Array.isArray(value) || value.length < minLength) {
+    throw new Error(`${fieldName} must be an array of at least ${minLength} token addresses.`)
+  }
+  return value.map((entry, idx) => {
+    if (typeof entry !== 'string' || !entry.trim()) {
+      throw new Error(`${fieldName}[${idx}] must be a non-empty address string.`)
+    }
+    return entry.trim()
+  })
+}
+
+function assertRecipientMatchesActiveWallet(recipient: unknown, activeWalletAddress: string): void {
+  if (typeof recipient !== 'string' || !recipient.trim()) {
+    throw new Error('Swap recipient address must be a non-empty string.')
+  }
+  if (recipient.trim() !== activeWalletAddress) {
+    throw new Error(
+      `Swap recipient "${recipient.trim()}" must match the active wallet address "${activeWalletAddress}".`,
+    )
+  }
+}
+
+function expandAbiInputType(input: unknown): string {
+  if (!input || typeof input !== 'object') {
+    throw new Error('Invalid ABI input definition.')
+  }
+  const typed = input as { type?: unknown; components?: unknown[] }
+  if (typeof typed.type !== 'string' || !typed.type) {
+    throw new Error('ABI input is missing a valid type.')
+  }
+  if (typed.type === 'tuple' && Array.isArray(typed.components)) {
+    return `(${typed.components.map((component) => expandAbiInputType(component)).join(',')})`
+  }
+  if (typed.type === 'tuple[]' && Array.isArray(typed.components)) {
+    return `(${typed.components.map((component) => expandAbiInputType(component)).join(',')})[]`
+  }
+  return typed.type
+}
+
+function validateAndFilterSwapAbi(
+  abi: unknown[] | undefined,
+  functionName: string,
+): unknown[] | undefined {
+  if (abi === undefined) {
+    return undefined
+  }
+  if (!Array.isArray(abi) || abi.length === 0) {
+    throw new Error('Provided router ABI must be a non-empty array when specified.')
+  }
+  const expectedSelector = CANONICAL_SWAP_SELECTORS[functionName]
+  const matchingEntries = abi.filter((entry) => {
+    if (!entry || typeof entry !== 'object') return false
+    const record = entry as { type?: string; name?: string }
+    return (record.type ?? 'function') === 'function' && record.name === functionName
+  })
+  if (matchingEntries.length !== 1) {
+    throw new Error(
+      `Provided router ABI must contain exactly one function entry for "${functionName}".`,
+    )
+  }
+  const entry = matchingEntries[0] as {
+    inputs?: unknown[]
+    stateMutability?: string
+    constant?: boolean
+  }
+  if (
+    entry.constant === true ||
+    entry.stateMutability === 'view' ||
+    entry.stateMutability === 'pure'
+  ) {
+    throw new Error(`ABI entry for "${functionName}" cannot be view/pure.`)
+  }
+  const paramTypes = (Array.isArray(entry.inputs) ? entry.inputs : [])
+    .map((item) => expandAbiInputType(item))
+    .join(',')
+  const actualSelector = `${functionName}(${paramTypes})`
+  if (actualSelector !== expectedSelector) {
+    throw new Error(
+      `ABI signature "${actualSelector}" does not match canonical signature "${expectedSelector}".`,
+    )
+  }
+  return [matchingEntries[0]]
+}
+
+async function validateSwapExactInputRequest(input: {
+  network?: string
+  routerAddress: string
+  functionName?: string
+  args: unknown[]
+  value?: string
+  abi?: unknown[]
+}): Promise<{
+  network: 'mainnet' | 'nile'
+  routerAddress: string
+  functionName: string
+  args: unknown[]
+  value?: string
+  abi?: unknown[]
+}> {
+  const network = normalizeSwapRouterNetwork(input.network)
+  const routerAddress = input.routerAddress.trim()
+  const routerKind = ALLOWED_SWAP_ROUTERS_BY_NETWORK[network].get(routerAddress)
+  if (!routerKind) {
+    throw new Error(
+      `Router address "${routerAddress}" is not an allowed official SUNSwap swap router on ${network}.`,
+    )
+  }
+
+  const functionName = (input.functionName ?? 'swapExactInput').trim()
+  if (routerKind === 'smart' && functionName !== 'swapExactInput') {
+    throw new Error(
+      `Function "${functionName}" is not allowed on SUNSwap SmartExchangeRouter; expected "swapExactInput".`,
+    )
+  }
+  if (routerKind === 'v3' && functionName !== 'exactInput' && functionName !== 'exactInputSingle') {
+    throw new Error(
+      `Function "${functionName}" is not allowed on SUNSwap V3 SwapRouter; expected "exactInput" or "exactInputSingle".`,
+    )
+  }
+  if (
+    routerKind === 'v2' &&
+    !V2_TOKEN_IN_SWAP_FUNCTIONS.has(functionName) &&
+    !V2_TRX_IN_SWAP_FUNCTIONS.has(functionName)
+  ) {
+    throw new Error(
+      `Function "${functionName}" is not an allowed exact-input swap function on SUNSwap V2 Router.`,
+    )
+  }
+
+  if (!Array.isArray(input.args)) {
+    throw new Error('Swap arguments (args) must be an array.')
+  }
+
+  const rawValue = input.value?.trim()
+  const callValue =
+    rawValue !== undefined && rawValue !== '' ? parseUintValue(rawValue, 'value') : 0n
+
+  const activeWalletAddress = (await getWalletAddress())?.trim()
+  if (!activeWalletAddress) {
+    throw new Error('Unable to resolve active wallet address for swap recipient verification.')
+  }
+
+  if (routerKind === 'smart') {
+    if (input.args.length !== 5) {
+      throw new Error(
+        'swapExactInput requires exactly 5 arguments: [path, poolVersion, versionLen, fees, data].',
+      )
+    }
+    const [rawPath, rawPoolVersion, rawVersionLen, rawFees, rawData] = input.args
+    const path = assertNonEmptyAddressArray(rawPath, 'args[0] (path)', 2)
+    if (
+      !Array.isArray(rawPoolVersion) ||
+      rawPoolVersion.length === 0 ||
+      rawPoolVersion.some((v) => typeof v !== 'string' || !v.trim())
+    ) {
+      throw new Error('args[1] (poolVersion) must be a non-empty string array.')
+    }
+    if (!Array.isArray(rawVersionLen) || rawVersionLen.length === 0) {
+      throw new Error('args[2] (versionLen) must be a non-empty integer array.')
+    }
+    rawVersionLen.forEach((v, idx) => parseUintValue(v, `args[2][${idx}]`))
+    if (!Array.isArray(rawFees)) {
+      throw new Error('args[3] (fees) must be an integer array.')
+    }
+    rawFees.forEach((v, idx) => parseUintValue(v, `args[3][${idx}]`))
+
+    let amountIn: bigint
+    let recipient: unknown
+    if (Array.isArray(rawData)) {
+      if (rawData.length !== 4) {
+        throw new Error(
+          'args[4] (SwapData tuple) must have 4 elements: [amountIn, amountOutMin, to, deadline].',
+        )
+      }
+      amountIn = parseUintValue(rawData[0], 'args[4][0] (amountIn)')
+      parseUintValue(rawData[1], 'args[4][1] (amountOutMin)')
+      recipient = rawData[2]
+      if (parseUintValue(rawData[3], 'args[4][3] (deadline)') <= 0n) {
+        throw new Error('args[4][3] (deadline) must be greater than 0.')
+      }
+    } else if (rawData && typeof rawData === 'object') {
+      const dataObj = rawData as Record<string, unknown>
+      amountIn = parseUintValue(dataObj.amountIn, 'args[4].amountIn')
+      parseUintValue(dataObj.amountOutMin, 'args[4].amountOutMin')
+      recipient = dataObj.to
+      if (parseUintValue(dataObj.deadline, 'args[4].deadline') <= 0n) {
+        throw new Error('args[4].deadline must be greater than 0.')
+      }
+    } else {
+      throw new Error('args[4] (data) must be a SwapData tuple array or object.')
+    }
+
+    if (amountIn <= 0n) {
+      throw new Error('Swap amountIn must be greater than 0.')
+    }
+    assertRecipientMatchesActiveWallet(recipient, activeWalletAddress)
+
+    const isNativeTrxIn = NATIVE_TRX_ADDRESSES.has(path[0])
+    if (isNativeTrxIn) {
+      if (callValue !== amountIn) {
+        throw new Error(
+          `Attached TRX value (${callValue.toString()}) must equal SwapData.amountIn (${amountIn.toString()}) for native TRX input.`,
+        )
+      }
+    } else if (callValue > 0n) {
+      throw new Error('Attached TRX value must be 0 when swapping from a TRC20 token.')
+    }
+  } else if (routerKind === 'v2') {
+    if (V2_TOKEN_IN_SWAP_FUNCTIONS.has(functionName)) {
+      if (input.args.length !== 5) {
+        throw new Error(
+          `${functionName} requires 5 arguments: [amountIn, amountOutMin, path, to, deadline].`,
+        )
+      }
+      if (parseUintValue(input.args[0], 'args[0] (amountIn)') <= 0n) {
+        throw new Error('args[0] (amountIn) must be greater than 0.')
+      }
+      parseUintValue(input.args[1], 'args[1] (amountOutMin)')
+      assertNonEmptyAddressArray(input.args[2], 'args[2] (path)', 2)
+      assertRecipientMatchesActiveWallet(input.args[3], activeWalletAddress)
+      if (parseUintValue(input.args[4], 'args[4] (deadline)') <= 0n) {
+        throw new Error('args[4] (deadline) must be greater than 0.')
+      }
+      if (callValue > 0n) {
+        throw new Error(`Attached TRX value must be 0 for token-input function "${functionName}".`)
+      }
+    } else {
+      if (input.args.length !== 4) {
+        throw new Error(`${functionName} requires 4 arguments: [amountOutMin, path, to, deadline].`)
+      }
+      parseUintValue(input.args[0], 'args[0] (amountOutMin)')
+      assertNonEmptyAddressArray(input.args[1], 'args[1] (path)', 2)
+      assertRecipientMatchesActiveWallet(input.args[2], activeWalletAddress)
+      if (parseUintValue(input.args[3], 'args[3] (deadline)') <= 0n) {
+        throw new Error('args[3] (deadline) must be greater than 0.')
+      }
+      if (callValue <= 0n) {
+        throw new Error(`Attached TRX value must be greater than 0 for "${functionName}".`)
+      }
+    }
+  } else {
+    if (input.args.length !== 1) {
+      throw new Error(`${functionName} requires exactly 1 tuple argument.`)
+    }
+    const rawParams = input.args[0]
+    let recipient: unknown
+    let amountIn: bigint
+    if (functionName === 'exactInput') {
+      if (Array.isArray(rawParams)) {
+        if (rawParams.length !== 5) {
+          throw new Error(
+            'exactInput tuple requires 5 elements: [path, recipient, deadline, amountIn, amountOutMinimum].',
+          )
+        }
+        if (typeof rawParams[0] !== 'string' || !rawParams[0].trim()) {
+          throw new Error('exactInput path must be a non-empty encoded bytes string.')
+        }
+        recipient = rawParams[1]
+        if (parseUintValue(rawParams[2], 'deadline') <= 0n) {
+          throw new Error('deadline must be greater than 0.')
+        }
+        amountIn = parseUintValue(rawParams[3], 'amountIn')
+        parseUintValue(rawParams[4], 'amountOutMinimum')
+      } else if (rawParams && typeof rawParams === 'object') {
+        const obj = rawParams as Record<string, unknown>
+        if (typeof obj.path !== 'string' || !obj.path.trim()) {
+          throw new Error('exactInput path must be a non-empty encoded bytes string.')
+        }
+        recipient = obj.recipient
+        if (parseUintValue(obj.deadline, 'deadline') <= 0n) {
+          throw new Error('deadline must be greater than 0.')
+        }
+        amountIn = parseUintValue(obj.amountIn, 'amountIn')
+        parseUintValue(obj.amountOutMinimum, 'amountOutMinimum')
+      } else {
+        throw new Error('exactInput argument must be a tuple array or object.')
+      }
+    } else {
+      if (Array.isArray(rawParams)) {
+        if (rawParams.length !== 8) {
+          throw new Error(
+            'exactInputSingle tuple requires 8 elements: [tokenIn, tokenOut, fee, recipient, deadline, amountIn, amountOutMinimum, sqrtPriceLimitX96].',
+          )
+        }
+        assertNonEmptyAddressArray([rawParams[0], rawParams[1]], 'tokenIn/tokenOut', 2)
+        parseUintValue(rawParams[2], 'fee')
+        recipient = rawParams[3]
+        if (parseUintValue(rawParams[4], 'deadline') <= 0n) {
+          throw new Error('deadline must be greater than 0.')
+        }
+        amountIn = parseUintValue(rawParams[5], 'amountIn')
+        parseUintValue(rawParams[6], 'amountOutMinimum')
+        parseUintValue(rawParams[7], 'sqrtPriceLimitX96')
+      } else if (rawParams && typeof rawParams === 'object') {
+        const obj = rawParams as Record<string, unknown>
+        assertNonEmptyAddressArray([obj.tokenIn, obj.tokenOut], 'tokenIn/tokenOut', 2)
+        parseUintValue(obj.fee, 'fee')
+        recipient = obj.recipient
+        if (parseUintValue(obj.deadline, 'deadline') <= 0n) {
+          throw new Error('deadline must be greater than 0.')
+        }
+        amountIn = parseUintValue(obj.amountIn, 'amountIn')
+        parseUintValue(obj.amountOutMinimum, 'amountOutMinimum')
+        parseUintValue(obj.sqrtPriceLimitX96, 'sqrtPriceLimitX96')
+      } else {
+        throw new Error('exactInputSingle argument must be a tuple array or object.')
+      }
+    }
+
+    if (amountIn <= 0n) {
+      throw new Error('Swap amountIn must be greater than 0.')
+    }
+    assertRecipientMatchesActiveWallet(recipient, activeWalletAddress)
+    if (callValue > 0n && callValue !== amountIn) {
+      throw new Error(
+        `Attached TRX value (${callValue.toString()}) must equal amountIn (${amountIn.toString()}) when attaching TRX.`,
+      )
+    }
+  }
+
+  const validatedAbi = validateAndFilterSwapAbi(input.abi, functionName)
+
+  return {
+    network,
+    routerAddress,
+    functionName,
+    args: input.args,
+    value: callValue > 0n ? callValue.toString() : undefined,
+    abi: validatedAbi,
+  }
+}
+
+const ALLOWED_V2_ROUTERS_BY_NETWORK: Record<'mainnet' | 'nile', ReadonlySet<string>> = {
+  mainnet: new Set([
+    'TNJVzGqKBWkJxJB5XYSqGAwUTV15U24pPq', // SUNSwap V2 Router (sun-kit)
+    'TKzxdSv2FZKQrEqkKVgp5DcwEXBEKMg2Ax', // SUNSwap V2 Router
+  ]),
+  nile: new Set([
+    'TMn1qrmYUMSTXo9babrJLzepKZoPC7M6Sy', // SUNSwap Nile V2 Router
+  ]),
+}
+
+const ALLOWED_V3_POSITION_MANAGERS_BY_NETWORK: Record<'mainnet' | 'nile', ReadonlySet<string>> = {
+  mainnet: new Set([
+    'TLSWrv7eC1AZCXkRjpqMZUmvgd99cj7pPF', // SUNSwap V3 NonfungiblePositionManager
+  ]),
+  nile: new Set([
+    'TPQzqHbCzQfoVdAV6bLwGDos8Lk2UjXz2R', // SUNSwap Nile V3 NonfungiblePositionManager
+  ]),
+}
+
+function validateAllowedV2Router(
+  networkInput: string | undefined,
+  routerAddressInput: string,
+): { network: 'mainnet' | 'nile'; routerAddress: string } {
+  const network = normalizeSwapRouterNetwork(networkInput)
+  const routerAddress = routerAddressInput.trim()
+  if (!ALLOWED_V2_ROUTERS_BY_NETWORK[network].has(routerAddress)) {
+    throw new Error(
+      `Router address "${routerAddress}" is not an allowed official SUNSwap V2 Router on ${network}.`,
+    )
+  }
+  return { network, routerAddress }
+}
+
+function validateAllowedV3PositionManager(
+  networkInput: string | undefined,
+  positionManagerAddressInput: string,
+): { network: 'mainnet' | 'nile'; positionManagerAddress: string } {
+  const network = normalizeSwapRouterNetwork(networkInput)
+  const positionManagerAddress = positionManagerAddressInput.trim()
+  if (!ALLOWED_V3_POSITION_MANAGERS_BY_NETWORK[network].has(positionManagerAddress)) {
+    throw new Error(
+      `Position manager address "${positionManagerAddress}" is not an allowed official SUNSwap V3 NonfungiblePositionManager on ${network}.`,
+    )
+  }
+  return { network, positionManagerAddress }
+}
+
+async function resolveAndValidateOptionalRecipient(
+  recipientInput: string | undefined,
+): Promise<string | undefined> {
+  if (recipientInput === undefined) {
+    return undefined
+  }
+  const trimmed = recipientInput.trim()
+  if (!trimmed) {
+    return undefined
+  }
+  const activeWalletAddress = (await getWalletAddress())?.trim()
+  if (!activeWalletAddress) {
+    throw new Error('Unable to resolve active wallet address for recipient verification.')
+  }
+  if (trimmed !== activeWalletAddress) {
+    throw new Error(
+      `Recipient "${trimmed}" must match the active wallet address "${activeWalletAddress}".`,
+    )
+  }
+  return trimmed
+}
+
 function serializeContractResult(result: unknown): string {
   return JSON.stringify(
     { result },
@@ -101,7 +600,17 @@ export function registerSunswapTools(registerTool: RegisterToolFn, deps: Sunswap
       recipient?: string
     }) => {
       try {
-        const result = await kit.collectPositionV3(input)
+        const { network, positionManagerAddress } = validateAllowedV3PositionManager(
+          input.network,
+          input.positionManagerAddress,
+        )
+        const recipient = await resolveAndValidateOptionalRecipient(input.recipient)
+        const result = await kit.collectPositionV3({
+          ...input,
+          network,
+          positionManagerAddress,
+          recipient,
+        })
 
         return {
           content: [
@@ -323,14 +832,8 @@ export function registerSunswapTools(registerTool: RegisterToolFn, deps: Sunswap
       abi?: any[]
     }) => {
       try {
-        const txResult = await kit.swapExactInput({
-          network: input.network,
-          routerAddress: input.routerAddress,
-          functionName: input.functionName,
-          args: input.args,
-          value: input.value,
-          abi: input.abi,
-        })
+        const validated = await validateSwapExactInputRequest(input)
+        const txResult = await kit.swapExactInput(validated)
 
         return {
           content: [
@@ -475,7 +978,17 @@ export function registerSunswapTools(registerTool: RegisterToolFn, deps: Sunswap
       deadline?: string | number
     }) => {
       try {
-        const txResult = await kit.addLiquidityV2(input)
+        const { network, routerAddress } = validateAllowedV2Router(
+          input.network,
+          input.routerAddress,
+        )
+        const to = await resolveAndValidateOptionalRecipient(input.to)
+        const txResult = await kit.addLiquidityV2({
+          ...input,
+          network,
+          routerAddress,
+          to,
+        })
 
         return {
           content: [
@@ -573,7 +1086,17 @@ export function registerSunswapTools(registerTool: RegisterToolFn, deps: Sunswap
       deadline?: string | number
     }) => {
       try {
-        const txResult = await kit.removeLiquidityV2(input)
+        const { network, routerAddress } = validateAllowedV2Router(
+          input.network,
+          input.routerAddress,
+        )
+        const to = await resolveAndValidateOptionalRecipient(input.to)
+        const txResult = await kit.removeLiquidityV2({
+          ...input,
+          network,
+          routerAddress,
+          to,
+        })
 
         return {
           content: [
@@ -685,7 +1208,17 @@ export function registerSunswapTools(registerTool: RegisterToolFn, deps: Sunswap
       deadline?: string | number
     }) => {
       try {
-        const result = await kit.mintPositionV3(input)
+        const { network, positionManagerAddress } = validateAllowedV3PositionManager(
+          input.network,
+          input.positionManagerAddress,
+        )
+        const recipient = await resolveAndValidateOptionalRecipient(input.recipient)
+        const result = await kit.mintPositionV3({
+          ...input,
+          network,
+          positionManagerAddress,
+          recipient,
+        })
 
         return {
           content: [
@@ -793,7 +1326,15 @@ export function registerSunswapTools(registerTool: RegisterToolFn, deps: Sunswap
       deadline?: string | number
     }) => {
       try {
-        const result = await kit.increaseLiquidityV3(input)
+        const { network, positionManagerAddress } = validateAllowedV3PositionManager(
+          input.network,
+          input.positionManagerAddress,
+        )
+        const result = await kit.increaseLiquidityV3({
+          ...input,
+          network,
+          positionManagerAddress,
+        })
 
         return {
           content: [
@@ -878,7 +1419,15 @@ export function registerSunswapTools(registerTool: RegisterToolFn, deps: Sunswap
       deadline?: string | number
     }) => {
       try {
-        const result = await kit.decreaseLiquidityV3(input)
+        const { network, positionManagerAddress } = validateAllowedV3PositionManager(
+          input.network,
+          input.positionManagerAddress,
+        )
+        const result = await kit.decreaseLiquidityV3({
+          ...input,
+          network,
+          positionManagerAddress,
+        })
 
         return {
           content: [
@@ -980,7 +1529,11 @@ export function registerSunswapTools(registerTool: RegisterToolFn, deps: Sunswap
       createPoolIfNeeded?: boolean
     }) => {
       try {
-        const result = await kit.mintPositionV4(input)
+        const recipient = await resolveAndValidateOptionalRecipient(input.recipient)
+        const result = await kit.mintPositionV4({
+          ...input,
+          recipient,
+        })
 
         return {
           content: [

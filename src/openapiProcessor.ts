@@ -61,29 +61,111 @@ function validateOpenApiSpec(api: any): void {
   console.error('OpenAPI specification validation passed')
 }
 
+function parseRemoteDocumentContent(content: string, remoteUrl: string): unknown {
+  const pathname = new URL(remoteUrl).pathname.toLowerCase()
+  if (pathname.endsWith('.yaml') || pathname.endsWith('.yml')) {
+    return YAML.load(content)
+  }
+  try {
+    return JSON.parse(content)
+  } catch {
+    return YAML.load(content)
+  }
+}
+
+function assertOnlyHttpRefsInRemoteDocument(document: unknown, baseRemoteUrl: string): void {
+  const stack: unknown[] = [document]
+  const visited = new WeakSet<object>()
+
+  while (stack.length > 0) {
+    const current = stack.pop()
+    if (!current || typeof current !== 'object') continue
+    if (visited.has(current)) continue
+    visited.add(current)
+
+    if (Array.isArray(current)) {
+      for (const item of current) {
+        stack.push(item)
+      }
+      continue
+    }
+
+    const record = current as Record<string, unknown>
+    if (typeof record.$ref === 'string') {
+      const rawRef = record.$ref.trim()
+      if (rawRef && !rawRef.startsWith('#')) {
+        if (/^[a-zA-Z]:[\\/]/.test(rawRef) || rawRef.startsWith('\\\\')) {
+          throw new Error(`Blocked local path $ref in remote OpenAPI document: ${rawRef}`)
+        }
+        let resolved: URL
+        try {
+          resolved = new URL(rawRef, baseRemoteUrl)
+        } catch {
+          throw new Error(`Invalid $ref URL in remote OpenAPI document: ${rawRef}`)
+        }
+        if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') {
+          throw new Error(
+            `Blocked non-HTTP(S) $ref protocol "${resolved.protocol}" in remote OpenAPI document.`,
+          )
+        }
+      }
+    }
+
+    for (const value of Object.values(record)) {
+      stack.push(value)
+    }
+  }
+}
+
+function createSafeRemoteHttpResolver(): SwaggerParser.HTTPResolverOptions {
+  return {
+    order: 1,
+    canRead: (file: SwaggerParser.FileInfo) => isHttpUrl(file.url),
+    read: async (file: SwaggerParser.FileInfo) => {
+      const content = await fetchFromUrl(file.url)
+      const parsed = parseRemoteDocumentContent(content, file.url)
+      assertOnlyHttpRefsInRemoteDocument(parsed, file.url)
+      return Buffer.from(content, 'utf8')
+    },
+  }
+}
+
 async function loadSpec(filePath: string): Promise<any> {
   const safeFilePath = resourceForLogging(filePath)
   console.error(`Loading OpenAPI spec from: ${safeFilePath}`)
   try {
     let api
+    const remoteHttpResolver = createSafeRemoteHttpResolver()
 
     // Handle HTTP URLs
     if (isHttpUrl(filePath)) {
       console.error(`Detected HTTP URL for spec: ${safeFilePath}`)
       // Use our custom HTTP client instead of letting SwaggerParser handle URLs
       const content = await fetchFromUrl(filePath)
-      // Parse the content based on file extension
-      if (filePath.endsWith('.yaml') || filePath.endsWith('.yml')) {
+      // Parse the content based on URL pathname extension
+      const specPathname = new URL(filePath).pathname.toLowerCase()
+      if (specPathname.endsWith('.yaml') || specPathname.endsWith('.yml')) {
         api = YAML.load(content)
       } else {
         api = JSON.parse(content)
       }
+      assertOnlyHttpRefsInRemoteDocument(api, filePath)
 
-      // Manually resolve any references
-      api = await SwaggerParser.dereference(api)
+      // Resolve references relative to the remote URL with local file access disabled
+      api = await SwaggerParser.dereference(filePath, api as any, {
+        resolve: {
+          file: false,
+          http: remoteHttpResolver,
+        },
+      })
     } else {
-      // Use SwaggerParser for local files
-      api = await SwaggerParser.dereference(filePath)
+      // Allow trusted local file references while routing any external HTTP(S) $ref
+      // through fetchFromUrl and blocking remote fragments from referencing local files
+      api = await SwaggerParser.dereference(filePath, {
+        resolve: {
+          http: remoteHttpResolver,
+        },
+      })
     }
 
     console.error(
@@ -178,7 +260,9 @@ async function loadOverlay(filePath: string): Promise<any> {
       content = await fs.readFile(filePath, 'utf-8')
     }
 
-    const ext = path.extname(filePath).toLowerCase()
+    const ext = path
+      .extname(isHttpUrl(filePath) ? new URL(filePath).pathname : filePath)
+      .toLowerCase()
     let overlay
 
     if (ext === '.yaml' || ext === '.yml') {

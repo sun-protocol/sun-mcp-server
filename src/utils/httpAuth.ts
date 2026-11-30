@@ -7,6 +7,7 @@ const SENSITIVE_OUTBOUND_HEADER_NAMES = new Set([
   'x-api-key',
   'api-key',
   'x-auth-token',
+  'tron-pro-api-key',
 ])
 
 export function parseAuthTokens(input: unknown): string[] {
@@ -108,11 +109,16 @@ export function isAllowedHttpHostHeader(
 
 export function hasOutboundApiCredentials(options: {
   apiKey?: string
+  tronGridApiKey?: string
   securityCredentials?: Record<string, string>
   customHeaders?: Record<string, string>
   specConfigs?: ReadonlyArray<{ customHeaders?: Record<string, string> }>
 }): boolean {
   if (typeof options.apiKey === 'string' && options.apiKey.trim().length > 0) {
+    return true
+  }
+
+  if (typeof options.tronGridApiKey === 'string' && options.tronGridApiKey.trim().length > 0) {
     return true
   }
 

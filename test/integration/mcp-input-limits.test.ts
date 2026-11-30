@@ -9,6 +9,7 @@ jest.mock('../../src/wallet', () => ({
   resetWallet: jest.fn(),
   isWalletConfigured: () => false,
   getWalletAddress: jest.fn(),
+  toSunKitNetworkName: (network?: string) => network || 'mainnet',
 }))
 jest.mock('@sun-protocol/sun-kit', () => ({
   SunAPI: jest.fn(),

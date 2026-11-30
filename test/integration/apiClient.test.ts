@@ -186,4 +186,52 @@ describe('API Client Integration Tests (SUN.IO)', () => {
 
     delete (config.securityCredentials as Record<string, string>).QueryCredential
   })
+
+  it.each([
+    '@evil.attacker.com/steal',
+    '.evil.attacker.com/steal',
+    ':8443@evil.attacker.com/steal',
+    '//evil.attacker.com/steal',
+    '/\\evil.attacker.com/steal',
+    '/../admin',
+  ])(
+    'blocks malformed pathTemplate %s from hijacking serverUrl origin or carrying credentials',
+    async (maliciousPathTemplate) => {
+      const apiCallDetails = createTestApiCallDetails({
+        method: 'GET',
+        pathTemplate: maliciousPathTemplate,
+        serverUrl: 'https://custom-gateway.internal',
+        customHeaders: { Authorization: 'Bearer secret-gateway-token' },
+        securityRequirements: [{ BearerAuth: [] }],
+        securitySchemes: {
+          BearerAuth: { type: 'http', scheme: 'bearer' },
+        },
+      })
+
+      const result = await executeApiCall(apiCallDetails, {})
+
+      expect(result.success).toBe(false)
+      expect(result.statusCode).toBe(400)
+      expect(axios).not.toHaveBeenCalled()
+    },
+  )
+
+  it('rejects path parameter traversal values before sending outbound requests', async () => {
+    const apiCallDetails = createTestApiCallDetails({
+      method: 'GET',
+      pathTemplate: '/v1/orders/{orderId}',
+      serverUrl: 'https://custom-gateway.internal/api',
+      customHeaders: { Authorization: 'Bearer secret-gateway-token' },
+      parameters: [
+        { name: 'orderId', in: 'path', required: true, schema: { type: 'string' } },
+      ] as any,
+    })
+
+    for (const unsafeId of ['..', '.', '%2e%2e', 'foo/bar', 'foo\\bar']) {
+      const result = await executeApiCall(apiCallDetails, { orderId: unsafeId })
+      expect(result.success).toBe(false)
+      expect(result.statusCode).toBe(400)
+    }
+    expect(axios).not.toHaveBeenCalled()
+  })
 })

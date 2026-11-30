@@ -589,10 +589,17 @@ describe('server startup in read-only mode', () => {
     const readonlyRunning = await startServer()
     await readonlyRunning.close()
 
-    // 4. Outbound API credentials cannot be exposed on unauthenticated HTTP even in read-only mode
+    // 4. Outbound API credentials (including TRON_GRID_API_KEY) cannot be exposed on unauthenticated HTTP
     mutableConfig.apiKey = 'downstream-secret'
     await expect(startServer()).rejects.toThrow(/outbound API credentials/i)
     mutableConfig.apiKey = ''
+
+    process.env.TRON_GRID_API_KEY = 'trongrid-secret-key'
+    try {
+      await expect(startServer()).rejects.toThrow(/outbound API credentials/i)
+    } finally {
+      delete process.env.TRON_GRID_API_KEY
+    }
 
     // 5. OpenAPI write tools (POST) cannot be exposed on unauthenticated HTTP when readOnly=false
     walletActive = false
@@ -611,12 +618,57 @@ describe('server startup in read-only mode', () => {
     ]
     await expect(startServer()).rejects.toThrow(/write tools are enabled/i)
 
-    // 6. Unified blacklist filters custom sunswap_* tools in stdio mode as well
+    // 6. OpenAPI tools prefixed with sunswap_ keep per-spec filtering and do not require a TRON wallet
+    toolSpy.mockClear()
+    walletActive = false
+    mutableConfig.transport = 'stdio'
+    mutableConfig.mcpReadOnly = false
+    mutableConfig.filter = { whitelist: ['getPrice'], blacklist: [] }
+    mutableConfig.builtinFilter = { whitelist: null, blacklist: ['sunswap_swap_exact_input'] }
+    mappedOpenApiTools = [
+      {
+        mcpToolDefinition: {
+          name: 'sunswap_getPrice',
+          description: 'prefixed GET tool',
+          inputSchema: {},
+        },
+        apiCallDetails: {
+          method: 'GET',
+          pathTemplate: '/price',
+          serverUrl: 'https://example.com',
+          parameters: [],
+          securityRequirements: null,
+        },
+      },
+      {
+        mcpToolDefinition: {
+          name: 'sunswap_createOrder',
+          description: 'prefixed POST tool without TRON wallet',
+          inputSchema: {},
+        },
+        apiCallDetails: {
+          method: 'POST',
+          pathTemplate: '/orders',
+          serverUrl: 'https://example.com',
+          parameters: [],
+          securityRequirements: null,
+        },
+      },
+    ]
+    const prefixedOpenApiServer = await startServer()
+    const prefixedRegistered = toolSpy.mock.calls.map((call) => call[0])
+    expect(prefixedRegistered).toContain('sunswap_getPrice')
+    expect(prefixedRegistered).toContain('sunswap_createOrder')
+    expect(prefixedRegistered).toContain('sunswap_get_token_price')
+    expect(prefixedRegistered).not.toContain('sunswap_swap')
+    await prefixedOpenApiServer.close()
+
+    // 7. Unified builtinFilter blacklist filters custom sunswap_* tools when wallet is active
     toolSpy.mockClear()
     mappedOpenApiTools = []
     walletActive = true
     mutableConfig.transport = 'stdio'
-    mutableConfig.filter = { whitelist: null, blacklist: ['sunswap_swap_exact_input'] }
+    mutableConfig.builtinFilter = { whitelist: null, blacklist: ['sunswap_swap_exact_input'] }
     const stdioServer = await startServer()
     const registeredInStdio = toolSpy.mock.calls.map((call) => call[0])
     expect(registeredInStdio).toContain('sunswap_swap')

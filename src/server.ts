@@ -12,8 +12,15 @@ import type { IncomingMessage, Server, ServerResponse } from 'http'
 import { minimatch } from 'minimatch'
 import { z } from 'zod'
 import { registerSunswapTools } from './tools'
-import { initWallet, isWalletConfigured, getWallet, resetWallet } from './wallet'
+import {
+  initWallet,
+  isWalletConfigured,
+  getWallet,
+  resetWallet,
+  toSunKitNetworkName,
+} from './wallet'
 import { SunKit, SunAPI } from '@sun-protocol/sun-kit'
+import { writeHealthcheckProbeState } from './utils/healthcheckProbe'
 import {
   assertHttpTransportSecurityPolicy,
   hasOutboundApiCredentials,
@@ -112,7 +119,7 @@ function getShutdownTimeoutMs(): number {
 interface ServerPolicyOptions {
   walletConfigured: boolean
   readOnly: boolean
-  filter: {
+  builtinFilter: {
     whitelist: string[] | null
     blacklist: string[]
   }
@@ -143,7 +150,9 @@ function hasActiveWriteTools(
 
   if (
     policyOptions.walletConfigured &&
-    SUNSWAP_WRITE_TOOL_NAMES.some((name) => shouldAllowToolByFilter(name, policyOptions.filter))
+    SUNSWAP_WRITE_TOOL_NAMES.some((name) =>
+      shouldAllowToolByFilter(name, policyOptions.builtinFilter),
+    )
   ) {
     return true
   }
@@ -180,6 +189,14 @@ function toProtocolAnnotations(annotations?: {
   return Object.keys(protocolAnnotations).length > 0 ? protocolAnnotations : undefined
 }
 
+function resolveBuiltinFilterFromConfig(): { whitelist: string[] | null; blacklist: string[] } {
+  return (
+    (config as { builtinFilter?: { whitelist: string[] | null; blacklist: string[] } })
+      .builtinFilter ??
+    config.filter ?? { whitelist: null, blacklist: [] }
+  )
+}
+
 function createMcpServer(
   primarySpec: any,
   mappedTools: MappedTool[],
@@ -190,7 +207,7 @@ function createMcpServer(
   const effectivePolicy: ServerPolicyOptions = policyOptions ?? {
     walletConfigured: isWalletConfigured(),
     readOnly: Boolean(config.mcpReadOnly),
-    filter: config.filter ?? { whitelist: null, blacklist: [] },
+    builtinFilter: resolveBuiltinFilterFromConfig(),
   }
 
   const server = new McpServer(
@@ -207,7 +224,7 @@ function createMcpServer(
 
   let hasWriteTools = false
   const registeredToolNames = new Set<string>()
-  const registerTool: RegisterToolFn = (name, definition, handler) => {
+  const registerResolvedTool: RegisterToolFn = (name, definition, handler) => {
     if (registeredToolNames.has(name)) {
       console.error(
         `Skipping duplicate tool name: ${name}. Use 'toolPrefix' in specs config to avoid collisions.`,
@@ -216,32 +233,6 @@ function createMcpServer(
     }
 
     const isWriteTool = definition.annotations?.readOnlyHint === false
-    const requiresWallet = definition.annotations?.requiresWallet === true
-
-    if (effectivePolicy.readOnly && (isWriteTool || requiresWallet)) {
-      if (logRegistrations) {
-        console.error(`Skipping non-read-only or wallet tool in read-only mode: ${name}`)
-      }
-      return
-    }
-
-    if (
-      !effectivePolicy.walletConfigured &&
-      (requiresWallet || (isWriteTool && name.startsWith('sunswap_')))
-    ) {
-      if (logRegistrations) {
-        console.error(`Skipping wallet-dependent tool when no wallet is configured: ${name}`)
-      }
-      return
-    }
-
-    if (name.startsWith('sunswap_') && !shouldAllowToolByFilter(name, effectivePolicy.filter)) {
-      if (logRegistrations) {
-        console.error(`Skipping custom tool ${name} due to filter rules.`)
-      }
-      return
-    }
-
     registeredToolNames.add(name)
     if (isWriteTool) {
       hasWriteTools = true
@@ -275,7 +266,35 @@ function createMcpServer(
     }
   }
 
-  registerSunswapTools(registerTool, deps)
+  const registerBuiltinTool: RegisterToolFn = (name, definition, handler) => {
+    const isWriteTool = definition.annotations?.readOnlyHint === false
+    const requiresWallet = definition.annotations?.requiresWallet === true
+
+    if (effectivePolicy.readOnly && (isWriteTool || requiresWallet)) {
+      if (logRegistrations) {
+        console.error(`Skipping non-read-only or wallet tool in read-only mode: ${name}`)
+      }
+      return
+    }
+
+    if (!effectivePolicy.walletConfigured && (isWriteTool || requiresWallet)) {
+      if (logRegistrations) {
+        console.error(`Skipping wallet-dependent tool when no wallet is configured: ${name}`)
+      }
+      return
+    }
+
+    if (!shouldAllowToolByFilter(name, effectivePolicy.builtinFilter)) {
+      if (logRegistrations) {
+        console.error(`Skipping custom tool ${name} due to filter rules.`)
+      }
+      return
+    }
+
+    registerResolvedTool(name, definition, handler)
+  }
+
+  registerSunswapTools(registerBuiltinTool, deps)
 
   for (const tool of mappedTools) {
     const { mcpToolDefinition, apiCallDetails } = tool
@@ -336,7 +355,7 @@ function createMcpServer(
         }
       }
 
-      registerTool(
+      registerResolvedTool(
         mcpToolDefinition.name,
         {
           inputSchema: params,
@@ -451,15 +470,19 @@ async function startServer(): Promise<RunningServer> {
   const policyOptions: ServerPolicyOptions = {
     walletConfigured,
     readOnly: readOnlyMode,
-    filter: config.filter ?? { whitelist: null, blacklist: [] },
+    builtinFilter: resolveBuiltinFilterFromConfig(),
   }
 
   // Create SunKit / SunAPI instances
+  const tronGridApiKey = process.env.TRON_GRID_API_KEY
   const api = new SunAPI()
   const kit = new SunKit({
     wallet: walletConfigured ? getWallet() : undefined,
-    network: process.env.TRON_NETWORK || 'mainnet',
-    tronGridApiKey: process.env.TRON_GRID_API_KEY,
+    network:
+      typeof toSunKitNetworkName === 'function'
+        ? toSunKitNetworkName(process.env.TRON_NETWORK)
+        : process.env.TRON_NETWORK || 'mainnet',
+    tronGridApiKey,
     rpcUrl: process.env.TRON_RPC_URL,
   })
 
@@ -469,7 +492,10 @@ async function startServer(): Promise<RunningServer> {
     if (config.transport === 'streamable-http') {
       const mcpAuthTokens = config.mcpAuthTokens ?? []
       const allowUnauthenticatedHttp = Boolean(config.mcpAllowUnauthenticatedHttp)
-      const hasApiCredentials = hasOutboundApiCredentials(config)
+      const hasApiCredentials = hasOutboundApiCredentials({
+        ...config,
+        tronGridApiKey,
+      })
 
       assertHttpTransportSecurityPolicy({
         authTokens: mcpAuthTokens,
@@ -586,6 +612,18 @@ async function startServer(): Promise<RunningServer> {
         httpServer.listen(config.mcpPort, config.mcpHost, () => resolve())
       })
 
+      const boundAddress =
+        typeof httpServer.address === 'function' ? httpServer.address() : undefined
+      const boundPort =
+        boundAddress && typeof boundAddress === 'object' && typeof boundAddress.port === 'number'
+          ? boundAddress.port
+          : config.mcpPort
+      const cleanupProbeState = writeHealthcheckProbeState({
+        port: boundPort,
+        mcpPath: config.mcpPath,
+        authTokens: mcpAuthTokens,
+      })
+
       console.error(`MCP Server started and ready for connections`)
       console.error(
         `Listening on ${Array.from(compatibleMcpPaths)
@@ -597,6 +635,7 @@ async function startServer(): Promise<RunningServer> {
           if (closePromise) return closePromise
 
           shuttingDown = true
+          cleanupProbeState()
           closePromise = (async () => {
             const activeRequests = Array.from(inFlightRequests)
             console.error(`Draining ${activeRequests.length} in-flight MCP request(s)`)
@@ -609,6 +648,7 @@ async function startServer(): Promise<RunningServer> {
         },
         async forceClose(): Promise<void> {
           shuttingDown = true
+          cleanupProbeState()
           httpServer.closeAllConnections?.()
           console.error('Forced MCP HTTP connection shutdown')
         },

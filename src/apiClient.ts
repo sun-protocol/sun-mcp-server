@@ -172,6 +172,39 @@ export async function executeApiCall(
     return { success: false, statusCode: 400, error: 'API call details missing server URL' }
   }
 
+  if (
+    !pathTemplate.startsWith('/') ||
+    pathTemplate.startsWith('//') ||
+    /[\\\s\r\n\0]/.test(pathTemplate) ||
+    /(?:^|\/)\.\.?(?:\/|$)/.test(pathTemplate) ||
+    /%2e/i.test(pathTemplate)
+  ) {
+    return {
+      success: false,
+      statusCode: 400,
+      error: 'Invalid OpenAPI path template: must be a relative path starting with a single "/"',
+    }
+  }
+
+  let expectedServerUrl: URL
+  try {
+    expectedServerUrl = new URL(serverUrl)
+  } catch {
+    return {
+      success: false,
+      statusCode: 400,
+      error: 'Invalid target server URL: must be an absolute HTTP(S) URL',
+    }
+  }
+
+  if (expectedServerUrl.protocol !== 'http:' && expectedServerUrl.protocol !== 'https:') {
+    return {
+      success: false,
+      statusCode: 400,
+      error: `Unsupported target server protocol: ${expectedServerUrl.protocol}`,
+    }
+  }
+
   // Ensure mcpInput is a valid object
   if (!mcpInput || typeof mcpInput !== 'object' || Array.isArray(mcpInput)) {
     console.error(`Invalid input type: ${typeof mcpInput}. Expected an object.`)
@@ -182,7 +215,8 @@ export async function executeApiCall(
   // Some MCP clients might send parameters differently
   const normalizedInput = { ...mcpInput }
 
-  let url = `${serverUrl}${pathTemplate}`
+  const expectedBasePath = expectedServerUrl.pathname.replace(/\/+$/, '')
+  let substitutedPath = pathTemplate
   const queryParams: Record<string, any> = {}
   const headers: Record<string, any> = {}
   let body: any = undefined
@@ -210,9 +244,26 @@ export async function executeApiCall(
       }
 
       switch (paramDef.in) {
-        case 'path':
-          url = url.replace(`{${paramName}}`, encodeURIComponent(String(paramValue)))
+        case 'path': {
+          const rawSegment = String(paramValue)
+          if (
+            !rawSegment ||
+            rawSegment === '.' ||
+            rawSegment === '..' ||
+            /[\\/\r\n\0]/.test(rawSegment) ||
+            /%2e|%2f|%5c/i.test(rawSegment)
+          ) {
+            return {
+              success: false,
+              statusCode: 400,
+              error: `Invalid path parameter value for: ${paramName}`,
+            }
+          }
+          substitutedPath = substitutedPath.replace(`{${paramName}}`, () =>
+            encodeURIComponent(rawSegment),
+          )
           break
+        }
         case 'query':
           queryParams[paramName] = paramValue
           break
@@ -262,13 +313,47 @@ export async function executeApiCall(
     return { success: false, statusCode: 400, error: `Missing required request body` }
   }
 
+  // Verify final URL origin, userinfo, and base path BEFORE attaching outbound credentials/headers
+  let finalUrl: URL
+  try {
+    if (expectedServerUrl.search || expectedServerUrl.hash) {
+      finalUrl = new URL(expectedServerUrl.toString())
+      finalUrl.pathname = `${expectedBasePath}${substitutedPath}`
+    } else {
+      finalUrl = new URL(`${serverUrl.replace(/\/+$/, '')}${substitutedPath}`)
+    }
+  } catch {
+    return {
+      success: false,
+      statusCode: 400,
+      error: 'Failed to construct a valid request URL',
+    }
+  }
+
+  if (
+    finalUrl.protocol !== expectedServerUrl.protocol ||
+    finalUrl.origin !== expectedServerUrl.origin ||
+    finalUrl.username !== expectedServerUrl.username ||
+    finalUrl.password !== expectedServerUrl.password ||
+    (expectedBasePath !== '' &&
+      finalUrl.pathname !== expectedBasePath &&
+      !finalUrl.pathname.startsWith(`${expectedBasePath}/`))
+  ) {
+    return {
+      success: false,
+      statusCode: 400,
+      error: 'Resolved request URL origin or base path does not match configured serverUrl',
+    }
+  }
+
   const requestConfig: AxiosRequestConfig = {
     method: method as any, // Cast needed for Axios types
-    url: url,
+    url: finalUrl.toString(),
     params: queryParams,
     headers: headers,
     data: body,
     timeout: requestTimeoutMs ?? config.requestTimeoutMs,
+    maxRedirects: 0,
     // Validate status to handle non-2xx as resolved promises
     validateStatus: (status: number) => status >= 200 && status < 500, // Handle 4xx as well
   }
@@ -306,7 +391,7 @@ export async function executeApiCall(
 
   console.error(`Making HTTP request:`, {
     method: requestConfig.method,
-    origin: safeUrlForLogging(serverUrl),
+    origin: safeUrlForLogging(finalUrl.toString()),
     pathTemplate,
     queryParameterNames: Object.keys(requestConfig.params || {}),
     headerNames: Object.keys(requestConfig.headers || {}),

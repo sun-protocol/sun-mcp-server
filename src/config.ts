@@ -177,18 +177,26 @@ if (argv.config) {
   }
 }
 
+const bundledPackageDirectory = getPackageDirectory()
+const isBundledConfig = Boolean(
+  bundledPackageDirectory &&
+  loadedConfigPath &&
+  path.resolve(loadedConfigPath) === path.resolve(bundledPackageDirectory, 'config.json'),
+)
 const configBaseDirectory = loadedConfigPath ? path.dirname(loadedConfigPath) : process.cwd()
 
 const parsePatternList = (value: unknown): string[] | null => {
   if (value === null || value === undefined) return null
   if (typeof value === 'string') {
-    return value
+    const items = value
       .split(',')
       .map((item) => item.trim())
       .filter(Boolean)
+    return items.length > 0 ? items : null
   }
   if (Array.isArray(value)) {
-    return value.map((item) => String(item).trim()).filter(Boolean)
+    const items = value.map((item) => String(item).trim()).filter(Boolean)
+    return items.length > 0 ? items : null
   }
   return null
 }
@@ -302,6 +310,16 @@ const transport = getValueWithPriority(
   jsonConfig.transport as TransportMode | undefined,
   'stdio',
 )
+const explicitTargetUrlRaw = getValueWithPriority(
+  argv.targetUrl,
+  envValues.targetUrl,
+  undefined,
+  '',
+)
+const explicitCliOrEnvTargetUrl =
+  typeof explicitTargetUrlRaw === 'string' && explicitTargetUrlRaw.trim()
+    ? explicitTargetUrlRaw.trim()
+    : undefined
 const targetUrl = getValueWithPriority(
   argv.targetUrl,
   envValues.targetUrl,
@@ -386,48 +404,54 @@ const disableXMcp = getValueWithPriority(
 const globalWhitelistPatterns = parsePatternList(whitelist)
 const globalBlacklistPatterns = parsePatternList(blacklist) || []
 
-const resolvedSpecConfigs: SpecConfig[] = hasMultiSpecsInJson
-  ? jsonConfig.specs
-      .filter(
-        (specEntry: any) =>
-          specEntry && typeof specEntry.spec === 'string' && specEntry.spec.trim(),
-      )
-      .map((specEntry: any): SpecConfig => {
-        const perSpecHeaders = parseHeaders(specEntry.headers)
-        const selectedOverlays = selectScopedConfigValue(
-          specEntry.overlays,
-          overlays,
-          configBaseDirectory,
-          overlaysBaseDirectory,
-        )
-        const perSpecTimeout =
-          typeof specEntry.timeout === 'number' ? specEntry.timeout : requestTimeoutMs
-        const perSpecDisableXMcp =
-          typeof specEntry.disableXMcp === 'boolean' ? specEntry.disableXMcp : disableXMcp
+const validSpecEntries = hasMultiSpecsInJson
+  ? jsonConfig.specs.filter(
+      (specEntry: any) => specEntry && typeof specEntry.spec === 'string' && specEntry.spec.trim(),
+    )
+  : []
 
-        return {
-          name: typeof specEntry.name === 'string' ? specEntry.name.trim() : undefined,
-          specPath: resolveSpecPath(specEntry.spec.trim(), configBaseDirectory),
-          overlayPaths: resolvePathList(selectedOverlays.value, selectedOverlays.baseDirectory),
-          targetApiBaseUrl:
-            typeof specEntry.targetUrl === 'string' && specEntry.targetUrl.trim()
-              ? specEntry.targetUrl.trim()
-              : targetUrl || undefined,
-          requestTimeoutMs: perSpecTimeout,
-          customHeaders: { ...customHeaders, ...perSpecHeaders },
-          disableXMcp: perSpecDisableXMcp,
-          filter: {
-            whitelist: parsePatternList(specEntry.whitelist) ?? globalWhitelistPatterns,
-            blacklist: parsePatternList(specEntry.blacklist) ?? globalBlacklistPatterns,
-          },
-          toolPrefix: typeof specEntry.toolPrefix === 'string' ? specEntry.toolPrefix : undefined,
-        }
-      })
+const resolvedSpecConfigs: SpecConfig[] = hasMultiSpecsInJson
+  ? validSpecEntries.map((specEntry: any): SpecConfig => {
+      const perSpecHeaders = parseHeaders(specEntry.headers)
+      const selectedOverlays = selectScopedConfigValue(
+        specEntry.overlays,
+        overlays,
+        configBaseDirectory,
+        overlaysBaseDirectory,
+      )
+      const perSpecTimeout =
+        typeof specEntry.timeout === 'number' ? specEntry.timeout : requestTimeoutMs
+      const perSpecDisableXMcp =
+        typeof specEntry.disableXMcp === 'boolean' ? specEntry.disableXMcp : disableXMcp
+      const perSpecTargetUrl =
+        typeof specEntry.targetUrl === 'string' && specEntry.targetUrl.trim()
+          ? specEntry.targetUrl.trim()
+          : undefined
+      const resolvedTargetApiBaseUrl =
+        (isBundledConfig || validSpecEntries.length === 1) && explicitCliOrEnvTargetUrl
+          ? explicitCliOrEnvTargetUrl
+          : (perSpecTargetUrl ?? (targetUrl.trim() || undefined))
+
+      return {
+        name: typeof specEntry.name === 'string' ? specEntry.name.trim() : undefined,
+        specPath: resolveSpecPath(specEntry.spec.trim(), configBaseDirectory),
+        overlayPaths: resolvePathList(selectedOverlays.value, selectedOverlays.baseDirectory),
+        targetApiBaseUrl: resolvedTargetApiBaseUrl,
+        requestTimeoutMs: perSpecTimeout,
+        customHeaders: { ...customHeaders, ...perSpecHeaders },
+        disableXMcp: perSpecDisableXMcp,
+        filter: {
+          whitelist: parsePatternList(specEntry.whitelist) ?? globalWhitelistPatterns,
+          blacklist: parsePatternList(specEntry.blacklist) ?? globalBlacklistPatterns,
+        },
+        toolPrefix: typeof specEntry.toolPrefix === 'string' ? specEntry.toolPrefix : undefined,
+      }
+    })
   : [
       {
         specPath: resolveSpecPath(specPath, specPathBaseDirectory),
         overlayPaths: resolvePathList(overlays, overlaysBaseDirectory),
-        targetApiBaseUrl: targetUrl || undefined,
+        targetApiBaseUrl: targetUrl.trim() || undefined,
         requestTimeoutMs,
         customHeaders,
         disableXMcp,
@@ -445,6 +469,8 @@ if (resolvedSpecConfigs.length === 0) {
   process.exit(1)
 }
 
+const isMultiSpecDeployment = resolvedSpecConfigs.length > 1
+
 export const config = {
   specPath: resolvedSpecConfigs[0].specPath,
   overlayPaths: resolvedSpecConfigs[0].overlayPaths,
@@ -457,16 +483,24 @@ export const config = {
   mcpAllowUnauthenticatedHttp,
   mcpReadOnly,
   transport,
-  targetApiBaseUrl: resolvedSpecConfigs[0].targetApiBaseUrl || '',
-  requestTimeoutMs: resolvedSpecConfigs[0].requestTimeoutMs,
+  targetApiBaseUrl: isMultiSpecDeployment
+    ? targetUrl.trim()
+    : resolvedSpecConfigs[0].targetApiBaseUrl || '',
+  requestTimeoutMs: isMultiSpecDeployment
+    ? requestTimeoutMs
+    : resolvedSpecConfigs[0].requestTimeoutMs,
   apiKey,
   securitySchemeName,
   securityCredentials,
-  customHeaders: resolvedSpecConfigs[0].customHeaders,
-  disableXMcp: resolvedSpecConfigs[0].disableXMcp,
+  customHeaders: isMultiSpecDeployment ? customHeaders : resolvedSpecConfigs[0].customHeaders,
+  disableXMcp: isMultiSpecDeployment ? disableXMcp : resolvedSpecConfigs[0].disableXMcp,
   filter: {
     whitelist: resolvedSpecConfigs[0].filter.whitelist,
     blacklist: resolvedSpecConfigs[0].filter.blacklist,
+  },
+  builtinFilter: {
+    whitelist: globalWhitelistPatterns,
+    blacklist: globalBlacklistPatterns,
   },
 }
 
