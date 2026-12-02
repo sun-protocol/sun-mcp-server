@@ -3,6 +3,7 @@ import type { ApiCallDetails, ApiClientResponse } from './types'
 import { config } from './config'
 import type { OpenAPIV3 } from 'openapi-types'
 import { safeErrorCode, safeUrlForLogging } from './utils/logging'
+import { isValidOpenApiPath, isValidPathParameter } from './utils/openApiPath'
 
 /**
  * Applies security requirements to an API request based on OpenAPI security definitions
@@ -172,13 +173,7 @@ export async function executeApiCall(
     return { success: false, statusCode: 400, error: 'API call details missing server URL' }
   }
 
-  if (
-    !pathTemplate.startsWith('/') ||
-    pathTemplate.startsWith('//') ||
-    /[\\\s\r\n\0]/.test(pathTemplate) ||
-    /(?:^|\/)\.\.?(?:\/|$)/.test(pathTemplate) ||
-    /%2e/i.test(pathTemplate)
-  ) {
+  if (!isValidOpenApiPath(pathTemplate)) {
     return {
       success: false,
       statusCode: 400,
@@ -246,13 +241,7 @@ export async function executeApiCall(
       switch (paramDef.in) {
         case 'path': {
           const rawSegment = String(paramValue)
-          if (
-            !rawSegment ||
-            rawSegment === '.' ||
-            rawSegment === '..' ||
-            /[\\/\r\n\0]/.test(rawSegment) ||
-            /%2e|%2f|%5c/i.test(rawSegment)
-          ) {
+          if (!isValidPathParameter(rawSegment)) {
             return {
               success: false,
               statusCode: 400,
@@ -314,6 +303,9 @@ export async function executeApiCall(
   }
 
   // Verify final URL origin, userinfo, and base path BEFORE attaching outbound credentials/headers
+  if (substitutedPath !== pathTemplate && !isValidOpenApiPath(substitutedPath)) {
+    return { success: false, statusCode: 400, error: 'Invalid substituted OpenAPI path' }
+  }
   let finalUrl: URL
   try {
     if (expectedServerUrl.search || expectedServerUrl.hash) {

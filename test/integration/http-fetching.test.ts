@@ -8,6 +8,7 @@ import os from 'os'
 import path from 'path'
 import fs from 'fs/promises'
 import { pathToFileURL } from 'url'
+import { PassThrough } from 'node:stream'
 
 describe('HTTP Fetching Tests (SUN.IO)', () => {
   const specUrl = 'https://fixtures.local/sunio-open-api.json'
@@ -252,6 +253,83 @@ describe('HTTP Fetching Tests (SUN.IO)', () => {
       processed.paths['/price'].get.responses['200'].content['application/json'].schema.properties
         .price.type,
     ).toBe('string')
+  })
+
+  it('releases each redirect request and its unread body before fetching the next hop', async () => {
+    const firstBody = new PassThrough()
+    let firstSignal: AbortSignal
+    const mockFetch = jest.fn(async (url: string, options: { signal: AbortSignal }) => {
+      if (url === specUrl) {
+        firstSignal = options.signal
+        return { status: 302, headers: { get: () => '/next' }, body: firstBody }
+      }
+      expect(firstSignal.aborted).toBe(true)
+      expect(firstBody.destroyed).toBe(true)
+      expect(options.signal.aborted).toBe(false)
+      return { status: 200, ok: true, text: async () => 'spec' }
+    })
+    jest.dontMock('../../src/utils/httpClient')
+    jest.doMock('node-fetch', () => ({ __esModule: true, default: mockFetch }))
+    const { fetchFromUrl } = require('../../src/utils/httpClient')
+
+    await expect(fetchFromUrl(specUrl)).resolves.toBe('spec')
+    expect(mockFetch).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([
+    [302, null],
+    [302, 'http://['],
+    [503, null],
+  ])('closes the rejected response (%s, %s)', async (status, location) => {
+    const body = new PassThrough()
+    const mockFetch = jest.fn(async (_url: string, _options: { signal: AbortSignal }) => ({
+      status,
+      ok: false,
+      headers: { get: () => location },
+      body,
+    }))
+    jest.dontMock('../../src/utils/httpClient')
+    jest.doMock('node-fetch', () => ({ __esModule: true, default: mockFetch }))
+    const { fetchFromUrl } = require('../../src/utils/httpClient')
+
+    await expect(fetchFromUrl(specUrl)).rejects.toThrow('Remote fetch failed')
+    expect(mockFetch.mock.calls[0][1].signal.aborted).toBe(true)
+    expect(body.destroyed).toBe(true)
+  })
+
+  it('keeps one timeout for redirect headers and the final body', async () => {
+    const previousTimeout = process.env.FETCH_TIMEOUT_MS
+    process.env.FETCH_TIMEOUT_MS = '100'
+    jest.useFakeTimers()
+    try {
+      const mockFetch = jest.fn(async (url: string, options: { signal: AbortSignal }) => {
+        if (url === specUrl) {
+          await new Promise((resolve) => setTimeout(resolve, 70))
+          return { status: 307, headers: { get: () => '/next' }, body: new PassThrough() }
+        }
+        return {
+          status: 200,
+          ok: true,
+          text: () =>
+            new Promise((_resolve, reject) => {
+              options.signal.addEventListener('abort', () => reject(new Error('deadline')))
+            }),
+        }
+      })
+      jest.dontMock('../../src/utils/httpClient')
+      jest.doMock('node-fetch', () => ({ __esModule: true, default: mockFetch }))
+      const { fetchFromUrl } = require('../../src/utils/httpClient')
+      const result = expect(fetchFromUrl(specUrl)).rejects.toThrow('Remote fetch failed')
+      await jest.advanceTimersByTimeAsync(99)
+      expect(mockFetch.mock.calls[1][1].signal.aborted).toBe(false)
+      await jest.advanceTimersByTimeAsync(1)
+      expect(mockFetch.mock.calls[1][1].signal.aborted).toBe(true)
+      await result
+    } finally {
+      jest.useRealTimers()
+      if (previousTimeout === undefined) delete process.env.FETCH_TIMEOUT_MS
+      else process.env.FETCH_TIMEOUT_MS = previousTimeout
+    }
   })
 
   it('blocks HTTP redirects to private/loopback/IPv6-mapped hosts in fetchFromUrl', async () => {

@@ -1,4 +1,5 @@
-import fetch from 'node-fetch'
+import { Readable } from 'node:stream'
+import fetch, { type Response } from 'node-fetch'
 import { safeUrlForLogging } from './logging'
 
 const DEFAULT_FETCH_TIMEOUT_MS = 10000
@@ -93,43 +94,42 @@ export async function fetchFromUrl(url: string): Promise<string> {
 
     const timeoutMs = Number(process.env.FETCH_TIMEOUT_MS || DEFAULT_FETCH_TIMEOUT_MS)
     const maxBytes = Number(process.env.FETCH_MAX_BYTES || DEFAULT_MAX_BYTES)
-    const controller = new AbortController()
-    timeout = setTimeout(() => controller.abort(), timeoutMs)
+    let activeRequest: AbortController
+    timeout = setTimeout(() => activeRequest.abort(), timeoutMs)
 
     console.error(`Fetching from URL: ${safeUrl}`)
-    let response = await fetch(currentUrl, {
-      signal: controller.signal,
-      redirect: 'manual',
-    })
+    for (let hops = 0; ; hops++) {
+      activeRequest = new AbortController()
+      let response: Response | undefined
+      try {
+        response = await fetch(currentUrl, { signal: activeRequest.signal, redirect: 'manual' })
+        if (REDIRECT_STATUS_CODES.has(response.status)) {
+          if (hops >= MAX_REDIRECT_HOPS) {
+            throw new Error(`Too many HTTP redirects (max ${MAX_REDIRECT_HOPS})`)
+          }
+          const location = response.headers.get('location')
+          if (!location) {
+            throw new Error(`Redirect response ${response.status} missing Location header`)
+          }
+          currentUrl = validateRemoteUrl(new URL(location, currentUrl).href).href
+          continue
+        }
+        if (!response.ok) {
+          throw new Error(`HTTP error! status: ${response.status} - ${response.statusText}`)
+        }
 
-    let hops = 0
-    while (REDIRECT_STATUS_CODES.has(response.status)) {
-      hops += 1
-      if (hops > MAX_REDIRECT_HOPS) {
-        throw new Error(`Too many HTTP redirects (max ${MAX_REDIRECT_HOPS})`)
+        const content = await response.text()
+        if (content.length > maxBytes) {
+          throw new Error(`Response too large: ${content.length} bytes (max ${maxBytes})`)
+        }
+        console.error(`Successfully fetched ${content.length} bytes from ${safeUrl}`)
+        return content
+      } finally {
+        // node-fetch v2 pipes the socket into a separate response stream.
+        activeRequest.abort()
+        if (response?.body instanceof Readable) response.body.destroy()
       }
-      const location = response.headers.get('location')
-      if (!location) {
-        throw new Error(`Redirect response ${response.status} missing Location header`)
-      }
-      const nextUrl = new URL(location, currentUrl).toString()
-      currentUrl = validateRemoteUrl(nextUrl).toString()
-      response = await fetch(currentUrl, {
-        signal: controller.signal,
-        redirect: 'manual',
-      })
     }
-
-    if (!response.ok) {
-      throw new Error(`HTTP error! status: ${response.status} - ${response.statusText}`)
-    }
-
-    const content = await response.text()
-    if (content.length > maxBytes) {
-      throw new Error(`Response too large: ${content.length} bytes (max ${maxBytes})`)
-    }
-    console.error(`Successfully fetched ${content.length} bytes from ${safeUrl}`)
-    return content
   } catch (error) {
     const errorName = error instanceof Error ? error.name : 'Error'
     console.error(`Error fetching from URL ${safeUrl}: ${errorName}`)

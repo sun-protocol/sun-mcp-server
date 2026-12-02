@@ -181,6 +181,12 @@ describe('MCP Mapper Integration Tests (SUN.IO)', () => {
         '/../admin': {
           get: { operationId: 'traverseBasePath', responses: { '200': { description: 'ok' } } },
         },
+        '/assets/%2e./report': {
+          get: { operationId: 'invalidSegment', responses: { '200': { description: 'ok' } } },
+        },
+        '/assets/report%2Ejson': {
+          get: { operationId: 'readReport', responses: { '200': { description: 'ok' } } },
+        },
         '/safe/orders': {
           get: { operationId: 'getSafeOrders', responses: { '200': { description: 'ok' } } },
         },
@@ -193,6 +199,9 @@ describe('MCP Mapper Integration Tests (SUN.IO)', () => {
       filter: { whitelist: null, blacklist: [] },
     })
 
-    expect(mapped.map((tool) => tool.mcpToolDefinition.name)).toEqual(['getSafeOrders'])
+    expect(mapped.map((tool) => tool.mcpToolDefinition.name)).toEqual([
+      'readReport',
+      'getSafeOrders',
+    ])
   })
 })

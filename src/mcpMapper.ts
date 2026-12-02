@@ -3,6 +3,7 @@ import type { OpenAPIV3 } from 'openapi-types'
 import type { ProcessedOpenAPI, MappedTool, ApiCallDetails, McpToolDefinition } from './types'
 import { config } from './config'
 import { minimatch } from 'minimatch'
+import { isValidOpenApiPath } from './utils/openApiPath'
 
 interface MapperOptions {
   targetApiBaseUrl?: string
@@ -245,13 +246,7 @@ export function mapOpenApiToMcpTools(
   baseServerUrl = (baseServerUrl || '/').replace(/\/$/, '')
 
   for (const path in openapi.paths) {
-    if (
-      !path.startsWith('/') ||
-      path.startsWith('//') ||
-      /[\\\s\r\n\0]/.test(path) ||
-      /(?:^|\/)\.\.?(?:\/|$)/.test(path) ||
-      /%2e/i.test(path)
-    ) {
+    if (!isValidOpenApiPath(path)) {
       console.error(`Skipping unsafe or invalid OpenAPI path key: ${path}`)
       continue
     }

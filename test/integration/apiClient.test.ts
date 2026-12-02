@@ -194,6 +194,11 @@ describe('API Client Integration Tests (SUN.IO)', () => {
     '//evil.attacker.com/steal',
     '/\\evil.attacker.com/steal',
     '/../admin',
+    '/assets/.%2E/item',
+    '/assets/%2E\u0001',
+    '/assets/%2e.?q=x',
+    '/assets/%2e%252e/item',
+    '/assets/item%2f%2E%2e/file',
   ])(
     'blocks malformed pathTemplate %s from hijacking serverUrl origin or carrying credentials',
     async (maliciousPathTemplate) => {
@@ -216,6 +221,35 @@ describe('API Client Integration Tests (SUN.IO)', () => {
     },
   )
 
+  it('preserves encoded filename dots in templates and serializes raw path parameters once', async () => {
+    const apiCallDetails = createTestApiCallDetails({
+      method: 'GET',
+      pathTemplate: '/report%2Ejson/{name}',
+      serverUrl: 'https://example.test/api',
+      parameters: [{ in: 'path', name: 'name', required: true }],
+    })
+    jest.mocked(axios).mockResolvedValueOnce({ status: 200 })
+    const result = await executeApiCall(apiCallDetails, { name: 'v1%2e0' })
+    expect(result.success).toBe(true)
+    expect(axios).toHaveBeenCalledWith(
+      expect.objectContaining({
+        url: 'https://example.test/api/report%2Ejson/v1%252e0',
+      }),
+    )
+  })
+
+  it('rejects a dot segment assembled by substituting a parameter', async () => {
+    const apiCallDetails = createTestApiCallDetails({
+      method: 'GET',
+      pathTemplate: '/assets/%2{suffix}/report',
+      serverUrl: 'https://example.test/api',
+      parameters: [{ in: 'path', name: 'suffix', required: true }],
+    })
+    const result = await executeApiCall(apiCallDetails, { suffix: 'e' })
+    expect(result.statusCode).toBe(400)
+    expect(axios).not.toHaveBeenCalled()
+  })
+
   it('rejects path parameter traversal values before sending outbound requests', async () => {
     const apiCallDetails = createTestApiCallDetails({
       method: 'GET',
@@ -227,7 +261,16 @@ describe('API Client Integration Tests (SUN.IO)', () => {
       ] as any,
     })
 
-    for (const unsafeId of ['..', '.', '%2e%2e', 'foo/bar', 'foo\\bar']) {
+    for (const unsafeId of [
+      '..',
+      '.',
+      '%2e%2e',
+      '.%2E',
+      '%2e%252e',
+      'foo/bar',
+      'foo\\bar',
+      'foo%2fbar',
+    ]) {
       const result = await executeApiCall(apiCallDetails, { orderId: unsafeId })
       expect(result.success).toBe(false)
       expect(result.statusCode).toBe(400)
