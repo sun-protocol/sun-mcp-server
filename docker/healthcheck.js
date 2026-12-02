@@ -62,8 +62,14 @@ function createHealthcheckHeaders(body, rawAuthToken = process.env.MCP_AUTH_TOKE
   }
 }
 
-function runHealthcheck(exit = process.exit, targetOptions) {
-  const target = resolveHealthcheckTarget(targetOptions)
+function runHealthcheck(exit = process.exit, targetOptions = { containerPid: 1 }) {
+  let target
+  try {
+    target = resolveHealthcheckTarget(targetOptions)
+  } catch {
+    exit(1)
+    return
+  }
   const body = createHealthcheckBody()
   let settled = false
   const finish = (healthy) => {

@@ -11,18 +11,21 @@ export interface HealthcheckProbeState {
   port: number
   mcpPath: string
   authToken?: string
+  configFile?: string
+  environmentConfigFile?: string
+  environmentPort?: number
 }
 
-function cwdDigest(cwd: string): string {
-  return createHash('sha256').update(path.resolve(cwd), 'utf8').digest('hex').slice(0, 16)
-}
-
-function getPortProbePath(port: number, tmpDir = os.tmpdir()): string {
-  return path.join(tmpDir, `sun-mcp-probe-port-${port}.json`)
-}
-
-function getCwdProbePath(cwd: string, tmpDir = os.tmpdir()): string {
-  return path.join(tmpDir, `sun-mcp-probe-cwd-${cwdDigest(cwd)}.json`)
+function getProbePath(cwd: string, tmpDir: string, key: string): string {
+  const scope = [path.resolve(cwd)]
+  try {
+    // A shared tmp volume can contain the same PID and port from different containers.
+    scope.push(fs.readlinkSync('/proc/self/ns/pid'), fs.readlinkSync('/proc/self/ns/net'))
+  } catch {
+    // Systems without procfs use the working directory as their scope.
+  }
+  const digest = createHash('sha256').update(JSON.stringify(scope)).digest('hex').slice(0, 16)
+  return path.join(tmpDir, `sun-mcp-probe-${digest}-${key}.json`)
 }
 
 function isProcessAlive(pid: number): boolean {
@@ -99,16 +102,21 @@ function readVerifiedProbeFile(filePath: string): HealthcheckProbeState | null {
       port: parsed.port,
       mcpPath: normalizeMcpPath(parsed.mcpPath),
       authToken: typeof parsed.authToken === 'string' ? parsed.authToken : undefined,
+      configFile: typeof parsed.configFile === 'string' ? parsed.configFile : undefined,
+      environmentConfigFile:
+        typeof parsed.environmentConfigFile === 'string' ? parsed.environmentConfigFile : undefined,
+      environmentPort:
+        typeof parsed.environmentPort === 'number' ? parsed.environmentPort : undefined,
     }
   } catch {
     return null
   }
 }
 
-function removeOwnedProbeFile(filePath: string, expectedPid: number): void {
+function removeOwnedProbeFile(filePath: string, expected: HealthcheckProbeState): void {
   try {
     const probe = readVerifiedProbeFile(filePath)
-    if (probe && probe.pid === expectedPid) {
+    if (probe && probe.pid === expected.pid && probe.port === expected.port) {
       fs.unlinkSync(filePath)
     }
   } catch {
@@ -120,6 +128,7 @@ export function writeHealthcheckProbeState(options: {
   port: number
   mcpPath: string
   authTokens: readonly string[]
+  configFile?: string | null
   cwd?: string
   tmpDir?: string
 }): () => void {
@@ -129,24 +138,33 @@ export function writeHealthcheckProbeState(options: {
 
   const cwd = options.cwd ?? process.cwd()
   const tmpDir = options.tmpDir ?? os.tmpdir()
+  const environmentConfigFile = process.env.CONFIG_FILE
+  const configFile = options.configFile === undefined ? environmentConfigFile : options.configFile
   const payload: HealthcheckProbeState = {
     pid: process.pid,
     port: options.port,
     mcpPath: normalizeMcpPath(options.mcpPath),
     authToken: options.authTokens[0],
+    configFile: configFile ? path.resolve(cwd, configFile) : undefined,
+    environmentConfigFile: environmentConfigFile
+      ? path.resolve(cwd, environmentConfigFile)
+      : undefined,
+    environmentPort: process.env.MCP_SERVER_PORT
+      ? Number.parseInt(process.env.MCP_SERVER_PORT, 10)
+      : undefined,
   }
 
-  const portPath = getPortProbePath(options.port, tmpDir)
-  const cwdPath = getCwdProbePath(cwd, tmpDir)
+  const portPath = getProbePath(cwd, tmpDir, `port-${options.port}`)
+  const pidPath = getProbePath(cwd, tmpDir, `pid-${process.pid}`)
   writePrivateProbeFile(portPath, payload)
-  writePrivateProbeFile(cwdPath, payload)
+  writePrivateProbeFile(pidPath, payload)
 
   let cleaned = false
   return () => {
     if (cleaned) return
     cleaned = true
-    removeOwnedProbeFile(portPath, payload.pid)
-    removeOwnedProbeFile(cwdPath, payload.pid)
+    removeOwnedProbeFile(portPath, payload)
+    removeOwnedProbeFile(pidPath, payload)
   }
 }
 
@@ -172,6 +190,7 @@ export function resolveHealthcheckTarget(options?: {
   env?: NodeJS.ProcessEnv
   cwd?: string
   tmpDir?: string
+  containerPid?: number
 }): { port: number; mcpPath: string; authToken?: string } {
   const env = options?.env ?? process.env
   const cwd = options?.cwd ?? process.cwd()
@@ -196,20 +215,27 @@ export function resolveHealthcheckTarget(options?: {
   const jsonTokens = parseAuthTokens(jsonConfig.authToken)
   const fallbackAuthToken = envTokens[0] ?? jsonTokens[0]
 
-  const probeCandidates =
-    explicitPort !== undefined
-      ? [getPortProbePath(explicitPort, tmpDir), getCwdProbePath(cwd, tmpDir)]
-      : [getCwdProbePath(cwd, tmpDir), getPortProbePath(fallbackPort, tmpDir)]
-
-  for (const candidate of probeCandidates) {
-    const liveProbe = readVerifiedProbeFile(candidate)
-    if (liveProbe) {
-      return {
-        port: liveProbe.port,
-        mcpPath: liveProbe.mcpPath,
-        authToken: liveProbe.authToken,
-      }
+  const configFile = env.CONFIG_FILE ? path.resolve(cwd, env.CONFIG_FILE) : undefined
+  // Docker's exec-form CMD runs the CLI as PID 1. Only this known process may
+  // redirect a check from its startup environment to its CLI-selected port.
+  if (options?.containerPid !== undefined) {
+    const pid = options.containerPid
+    const probe = readVerifiedProbeFile(getProbePath(cwd, tmpDir, `pid-${pid}`))
+    if (
+      probe?.pid === pid &&
+      probe.environmentConfigFile === configFile &&
+      envPort === probe.environmentPort
+    ) {
+      return { port: probe.port, mcpPath: probe.mcpPath, authToken: probe.authToken }
     }
+  }
+
+  const probe = readVerifiedProbeFile(getProbePath(cwd, tmpDir, `port-${fallbackPort}`))
+  if (probe?.port === fallbackPort) {
+    if (configFile && probe.configFile !== configFile) {
+      throw new Error('The server on the healthcheck port uses a different configuration file.')
+    }
+    return { port: probe.port, mcpPath: probe.mcpPath, authToken: probe.authToken }
   }
 
   return {

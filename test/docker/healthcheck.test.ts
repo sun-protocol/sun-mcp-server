@@ -125,7 +125,7 @@ describe('Docker healthcheck contract', () => {
 
       expect(
         resolveHealthcheckTarget({
-          env: { MCP_AUTH_TOKEN: 'stale-env-token' },
+          env: { MCP_SERVER_PORT: '18124', MCP_AUTH_TOKEN: 'stale-env-token' },
           cwd: tempDir,
           tmpDir: tempDir,
         }),
@@ -151,6 +151,183 @@ describe('Docker healthcheck contract', () => {
       })
     } finally {
       fs.rmSync(tempDir, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps an explicit port pinned after one of two instances stops', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sun-mcp-hc-multi-'))
+    const options = { cwd: tmpDir, tmpDir }
+    const first = writeHealthcheckProbeState({
+      ...options,
+      port: 18631,
+      mcpPath: '/first',
+      authTokens: ['first-token'],
+    })
+    const second = writeHealthcheckProbeState({
+      ...options,
+      port: 18632,
+      mcpPath: '/second',
+      authTokens: ['second-token'],
+    })
+    fs.writeFileSync(path.join(tmpDir, 'config.json'), JSON.stringify({ port: 18631 }))
+    const env = { MCP_SERVER_PORT: '18631', MCP_SERVER_PATH: '/configured' }
+    try {
+      expect(resolveHealthcheckTarget({ ...options, env: { MCP_SERVER_PORT: '18633' } })).toEqual({
+        port: 18633,
+        mcpPath: '/',
+        authToken: undefined,
+      })
+      expect(resolveHealthcheckTarget({ ...options, env })).toEqual({
+        port: 18631,
+        mcpPath: '/first',
+        authToken: 'first-token',
+      })
+      first()
+      expect(resolveHealthcheckTarget({ ...options, env: {} })).toEqual({
+        port: 18631,
+        mcpPath: '/',
+        authToken: undefined,
+      })
+      expect(resolveHealthcheckTarget({ ...options, env })).toEqual({
+        port: 18631,
+        mcpPath: '/configured',
+        authToken: undefined,
+      })
+      expect(resolveHealthcheckTarget({ ...options, env: { MCP_SERVER_PORT: '18632' } })).toEqual({
+        port: 18632,
+        mcpPath: '/second',
+        authToken: 'second-token',
+      })
+    } finally {
+      first()
+      second()
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+
+  it('does not discover another config file’s live instance', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sun-mcp-hc-config-'))
+    const options = { cwd: tmpDir, tmpDir }
+    const selected = path.join(tmpDir, 'selected.json')
+    fs.writeFileSync(selected, JSON.stringify({ port: 18632 }))
+    fs.writeFileSync(path.join(tmpDir, 'other.json'), JSON.stringify({ port: 18632 }))
+    const cleanup = writeHealthcheckProbeState({
+      ...options,
+      configFile: selected,
+      port: 18632,
+      mcpPath: '/second',
+      authTokens: ['second-token'],
+    })
+    try {
+      expect(
+        resolveHealthcheckTarget({ ...options, env: { CONFIG_FILE: 'selected.json' } }),
+      ).toEqual({
+        port: 18632,
+        mcpPath: '/second',
+        authToken: 'second-token',
+      })
+      expect(() =>
+        resolveHealthcheckTarget({ ...options, env: { CONFIG_FILE: 'other.json' } }),
+      ).toThrow()
+    } finally {
+      cleanup()
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+
+  it.each(['8080', '18635'])(
+    'resolves the container server’s CLI override of port %s',
+    (startupPort) => {
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sun-mcp-hc-container-'))
+      const options = { cwd: tmpDir, tmpDir }
+      const imageEnv = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        MCP_SERVER_PORT: startupPort,
+      })
+      const cleanup = writeHealthcheckProbeState({
+        ...options,
+        port: 18634,
+        mcpPath: '/container',
+        authTokens: ['container-token'],
+      })
+      try {
+        expect(
+          resolveHealthcheckTarget({
+            ...options,
+            env: { MCP_SERVER_PORT: startupPort },
+            containerPid: process.pid,
+          }),
+        ).toEqual({ port: 18634, mcpPath: '/container', authToken: 'container-token' })
+        expect(
+          resolveHealthcheckTarget({
+            ...options,
+            env: { MCP_SERVER_PORT: '18636' },
+            containerPid: process.pid,
+          }),
+        ).toEqual({ port: 18636, mcpPath: '/', authToken: undefined })
+      } finally {
+        imageEnv.restore()
+        cleanup()
+        fs.rmSync(tmpDir, { recursive: true, force: true })
+      }
+    },
+  )
+
+  it('honors --config over the inherited CONFIG_FILE for the container process', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sun-mcp-hc-cli-config-'))
+    const options = { cwd: tmpDir, tmpDir }
+    const env = { CONFIG_FILE: 'base.json', MCP_SERVER_PORT: '8080' }
+    const imageEnv = jest.replaceProperty(process, 'env', { ...process.env, ...env })
+    fs.writeFileSync(path.join(tmpDir, 'base.json'), JSON.stringify({ mcpPath: '/base' }))
+    const cleanup = writeHealthcheckProbeState({
+      ...options,
+      configFile: path.join(tmpDir, 'cli.json'),
+      port: 18638,
+      mcpPath: '/cli',
+      authTokens: ['cli-token'],
+    })
+    try {
+      expect(resolveHealthcheckTarget({ ...options, env, containerPid: process.pid })).toEqual({
+        port: 18638,
+        mcpPath: '/cli',
+        authToken: 'cli-token',
+      })
+      expect(() =>
+        resolveHealthcheckTarget({
+          ...options,
+          env: { ...env, MCP_SERVER_PORT: '18638' },
+        }),
+      ).toThrow()
+    } finally {
+      cleanup()
+      imageEnv.restore()
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+
+  it('separates containers sharing tmp and the same local server PID', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sun-mcp-hc-pidns-'))
+    const options = { cwd: tmpDir, tmpDir }
+    const env = { ...process.env, MCP_SERVER_PORT: '8080' }
+    const imageEnv = jest.replaceProperty(process, 'env', env)
+    let namespace = 'a'
+    const links = jest
+      .spyOn(fs, 'readlinkSync')
+      .mockImplementation((name) => `${name}:[${namespace}]`)
+    try {
+      writeHealthcheckProbeState({ ...options, port: 8080, mcpPath: '/a', authTokens: ['a'] })
+      namespace = 'b'
+      writeHealthcheckProbeState({ ...options, port: 18637, mcpPath: '/b', authTokens: ['b'] })
+      namespace = 'a'
+      expect(resolveHealthcheckTarget({ ...options, env, containerPid: process.pid })).toEqual({
+        port: 8080,
+        mcpPath: '/a',
+        authToken: 'a',
+      })
+    } finally {
+      links.mockRestore()
+      imageEnv.restore()
+      fs.rmSync(tmpDir, { recursive: true, force: true })
     }
   })
 
@@ -188,7 +365,7 @@ describe('Docker healthcheck contract', () => {
     try {
       const exitCode = await new Promise<number>((resolve) => {
         runHealthcheck(resolve, {
-          env: { MCP_AUTH_TOKEN: 'wrong-env-token' },
+          env: { MCP_SERVER_PORT: String(port), MCP_AUTH_TOKEN: 'wrong-env-token' },
           cwd: tempDir,
           tmpDir: tempDir,
         })

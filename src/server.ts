@@ -1,6 +1,6 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { McpError, ErrorCode } from '@modelcontextprotocol/sdk/types.js'
-import { config } from './config'
+import { config, loadedConfigPath } from './config'
 import { getProcessedOpenApi } from './openapiProcessor'
 import { mapOpenApiToMcpTools } from './mcpMapper'
 import { executeApiCall } from './apiClient'
@@ -619,6 +619,7 @@ async function startServer(): Promise<RunningServer> {
           ? boundAddress.port
           : config.mcpPort
       const cleanupProbeState = writeHealthcheckProbeState({
+        configFile: loadedConfigPath,
         port: boundPort,
         mcpPath: config.mcpPath,
         authTokens: mcpAuthTokens,

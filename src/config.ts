@@ -177,6 +177,8 @@ if (argv.config) {
   }
 }
 
+export { loadedConfigPath }
+
 const bundledPackageDirectory = getPackageDirectory()
 const isBundledConfig = Boolean(
   bundledPackageDirectory &&
