@@ -140,6 +140,10 @@ const SUNSWAP_WRITE_TOOL_NAMES = [
   'sunswap_swap',
 ] as const
 
+function isReadOnlyHttpMethod(method: string): boolean {
+  return ['GET', 'HEAD', 'OPTIONS'].includes((method || 'GET').toUpperCase())
+}
+
 function hasActiveWriteTools(
   mappedTools: ReadonlyArray<MappedTool>,
   policyOptions: ServerPolicyOptions,
@@ -157,10 +161,7 @@ function hasActiveWriteTools(
     return true
   }
 
-  return mappedTools.some((tool) => {
-    const upperMethod = (tool.apiCallDetails.method || 'GET').toUpperCase()
-    return !['GET', 'HEAD', 'OPTIONS'].includes(upperMethod)
-  })
+  return mappedTools.some((tool) => !isReadOnlyHttpMethod(tool.apiCallDetails.method))
 }
 
 function shouldAllowToolByFilter(
@@ -299,7 +300,7 @@ function createMcpServer(
   for (const tool of mappedTools) {
     const { mcpToolDefinition, apiCallDetails } = tool
     const upperMethod = (apiCallDetails.method || 'GET').toUpperCase()
-    const isReadOnlyMethod = ['GET', 'HEAD', 'OPTIONS'].includes(upperMethod)
+    const isReadOnlyMethod = isReadOnlyHttpMethod(upperMethod)
 
     if (effectivePolicy.readOnly && !isReadOnlyMethod) {
       if (logRegistrations) {
@@ -504,6 +505,25 @@ async function startServer(): Promise<RunningServer> {
         hasApiCredentials,
         hasWriteTools: hasActiveWriteTools(mappedTools, policyOptions),
       })
+
+      // Inspect the mapper's effective destination, including OpenAPI servers[] fallbacks.
+      if (mcpAuthTokens.length === 0) {
+        for (const { apiCallDetails } of mappedTools) {
+          if (!isReadOnlyHttpMethod(apiCallDetails.method)) continue
+          const target = URL.parse(apiCallDetails.serverUrl)
+          if (
+            target &&
+            (target.username ||
+              target.password ||
+              target.search ||
+              apiCallDetails.pathTemplate.includes('?'))
+          ) {
+            throw new Error(
+              'Anonymous HTTP requires public upstream URLs without credentials or fixed query parameters. Configure MCP_AUTH_TOKEN for a private upstream.',
+            )
+          }
+        }
+      }
 
       const compatibleMcpPaths = getCompatibleMcpPaths(config.mcpPath)
       const inFlightRequests = new Set<Promise<void>>()

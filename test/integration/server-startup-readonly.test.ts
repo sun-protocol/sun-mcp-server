@@ -601,6 +601,43 @@ describe('server startup in read-only mode', () => {
       delete process.env.TRON_GRID_API_KEY
     }
 
+    // Custom gateway identity belongs to an authenticated deployment, even on GET.
+    for (const source of [mutableConfig, mutableConfig.specConfigs[0]]) {
+      source.customHeaders = { 'X-Gateway-Identity': 'fixture' }
+      await expect(startServer()).rejects.toThrow(/outbound API credentials/i)
+      mutableConfig.mcpAuthTokens = ['fixture-inbound']
+      await (await startServer()).close()
+      mutableConfig.mcpAuthTokens = []
+      source.customHeaders = {}
+    }
+    mutableConfig.customHeaders = { 'User-Agent': 'OpenAPI-MCP-Client/1.0' }
+
+    // Exercise the real mapper, including servers[0] fallback and multiple specs.
+    const { mapOpenApiToMcpTools } = jest.requireActual('../../src/mcpMapper')
+    const spec = {
+      servers: [{ url: 'https://reader:fixture@private.example' }],
+      paths: { '/items': { get: { operationId: 'listItems', responses: {} } } },
+    }
+    const mapTarget = (targetApiBaseUrl?: string) =>
+      mapOpenApiToMcpTools(spec, { targetApiBaseUrl, filter: { whitelist: null, blacklist: [] } })
+    const publicTools = mapTarget('https://public.example')
+    for (const privateTools of [
+      mapTarget(),
+      mapTarget('https://private.example/base?token=fixture'),
+    ]) {
+      mappedOpenApiTools = [...publicTools, ...privateTools]
+      await expect(startServer()).rejects.toThrow(/public upstream URLs/i)
+      mutableConfig.mcpAuthTokens = ['fixture-inbound']
+      await (await startServer()).close()
+      mutableConfig.mcpAuthTokens = []
+      mutableConfig.transport = 'stdio'
+      await (await startServer()).close()
+      mutableConfig.transport = 'streamable-http'
+    }
+    mappedOpenApiTools = [...publicTools, ...mapTarget('/')]
+    await (await startServer()).close()
+    mappedOpenApiTools = []
+
     // 5. OpenAPI write tools (POST) cannot be exposed on unauthenticated HTTP when readOnly=false
     walletActive = false
     mutableConfig.mcpReadOnly = false

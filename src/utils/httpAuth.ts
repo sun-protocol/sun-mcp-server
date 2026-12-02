@@ -1,15 +1,5 @@
 import { createHash, timingSafeEqual } from 'crypto'
 
-const SENSITIVE_OUTBOUND_HEADER_NAMES = new Set([
-  'authorization',
-  'proxy-authorization',
-  'cookie',
-  'x-api-key',
-  'api-key',
-  'x-auth-token',
-  'tron-pro-api-key',
-])
-
 export function parseAuthTokens(input: unknown): string[] {
   if (input === null || input === undefined) return []
   if (typeof input === 'string') {
@@ -139,11 +129,8 @@ export function hasOutboundApiCredentials(options: {
   for (const headers of headerSets) {
     if (!headers) continue
     for (const [name, value] of Object.entries(headers)) {
-      if (
-        SENSITIVE_OUTBOUND_HEADER_NAMES.has(name.trim().toLowerCase()) &&
-        typeof value === 'string' &&
-        value.trim().length > 0
-      ) {
+      // Only the shipped public header is known to carry no deployment-specific authority.
+      if (name.toLowerCase() !== 'user-agent' || value !== 'OpenAPI-MCP-Client/1.0') {
         return true
       }
     }
