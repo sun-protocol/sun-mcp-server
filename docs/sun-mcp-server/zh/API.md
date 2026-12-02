@@ -294,7 +294,7 @@ Get user's farming positions
 
 Get the active TRON wallet address for SUN.IO/SUNSWAP interactions.
 
-- 风险: `read-only, idempotent`
+- 风险: `read-only, idempotent, open-world`
 
 | 参数 | 必填 | 说明 / 默认行为 |
 | --- | --- | --- |
@@ -304,11 +304,11 @@ Get the active TRON wallet address for SUN.IO/SUNSWAP interactions.
 
 Collect accrued fees from an existing SUNSWAP V3-style position. Before executing, estimates claimable fees via a read-only collect call.
 
-- 风险: `write, destructive`
+- 风险: `write, destructive, open-world`
 
 | 参数 | 必填 | 说明 / 默认行为 |
 | --- | --- | --- |
-| `network` | 否 | TRON network: mainnet, nile, or shasta (default: mainnet) |
+| `network` | 否 | TRON network: mainnet or nile (defaults to the deployment network) |
 | `positionManagerAddress` | 是 | SUNSWAP V3 NonfungiblePositionManager contract address. |
 | `abi` | 否 | Optional position manager ABI; if omitted, TronWeb will attempt to infer it. |
 | `tokenId` | 是 | Token ID of the V3 position NFT. |
@@ -318,7 +318,7 @@ Collect accrued fees from an existing SUNSWAP V3-style position. Before executin
 
 Get TRX and TRC20 balances for a wallet on TRON, useful for SUN.IO/SUNSWAP portfolio views.
 
-- 风险: `read-only, idempotent`
+- 风险: `read-only, idempotent, open-world`
 
 | 参数 | 必填 | 说明 / 默认行为 |
 | --- | --- | --- |
@@ -330,7 +330,7 @@ Get TRX and TRC20 balances for a wallet on TRON, useful for SUN.IO/SUNSWAP portf
 
 Estimate SUNSWAP smart router swap results (exact input) by calling its quote/view function.
 
-- 风险: `read-only, idempotent`
+- 风险: `read-only, idempotent, open-world`
 
 | 参数 | 必填 | 说明 / 默认行为 |
 | --- | --- | --- |
@@ -344,11 +344,11 @@ Estimate SUNSWAP smart router swap results (exact input) by calling its quote/vi
 
 Execute SUNSWAP smart router swapExactInput (or equivalent) using the pattern: get params -> build unsigned tx -> wallet sign -> broadcast.
 
-- 风险: `write, destructive`
+- 风险: `write, destructive, open-world`
 
 | 参数 | 必填 | 说明 / 默认行为 |
 | --- | --- | --- |
-| `network` | 否 | TRON network: mainnet, nile, or shasta (default: mainnet) |
+| `network` | 否 | TRON network: mainnet or nile (defaults to the deployment network) |
 | `routerAddress` | 是 | Smart router contract address. |
 | `functionName` | 否 | Swap function name on the router (default: swapExactInput). |
 | `args` | 是 | Arguments passed to the router swap function, in ABI order. |
@@ -370,11 +370,11 @@ Get latest token prices from SUN.IO / SUNSWAP public API using token addresses a
 
 Add liquidity to a SUNSWAP V2-style pool. If tokenA or tokenB is native TRX (T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb), addLiquidityETH is used automatically; otherwise addLiquidity(tokenA, tokenB, ...) is used.
 
-- 风险: `write, destructive`
+- 风险: `write, destructive, open-world`
 
 | 参数 | 必填 | 说明 / 默认行为 |
 | --- | --- | --- |
-| `network` | 否 | TRON network: mainnet, nile, or shasta (default: mainnet) |
+| `network` | 否 | TRON network: mainnet or nile (defaults to the deployment network) |
 | `routerAddress` | 是 | SUNSWAP V2 router contract address. |
 | `abi` | 否 | Optional router ABI; if omitted, TronWeb will attempt to infer it. |
 | `tokenA` | 是 | Token A contract address. |
@@ -390,11 +390,11 @@ Add liquidity to a SUNSWAP V2-style pool. If tokenA or tokenB is native TRX (T9y
 
 Remove liquidity from a SUNSWAP V2-style pool. If tokenA or tokenB is native TRX (T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb), removeLiquidityETH is used automatically; otherwise removeLiquidity(...) is used.
 
-- 风险: `write, destructive`
+- 风险: `write, destructive, open-world`
 
 | 参数 | 必填 | 说明 / 默认行为 |
 | --- | --- | --- |
-| `network` | 否 | TRON network: mainnet, nile, or shasta (default: mainnet) |
+| `network` | 否 | TRON network: mainnet or nile (defaults to the deployment network) |
 | `routerAddress` | 是 | SUNSWAP V2 router contract address. |
 | `abi` | 否 | Optional router ABI; if omitted, TronWeb will attempt to infer it. |
 | `tokenA` | 是 | Token A underlying contract address in the V2 pool (LP token is derived automatically from the factory). |
@@ -409,11 +409,11 @@ Remove liquidity from a SUNSWAP V2-style pool. If tokenA or tokenB is native TRX
 
 Mint a new SUNSWAP V3 concentrated liquidity position. Supports auto-compute: if fee is omitted, defaults to 3000; if tickLower/tickUpper are omitted, reads pool currentTick and sets ±50*tickSpacing; if only one of amount0Desired/amount1Desired is provided, calculates the other from V3 math.
 
-- 风险: `write, destructive`
+- 风险: `write, destructive, open-world`
 
 | 参数 | 必填 | 说明 / 默认行为 |
 | --- | --- | --- |
-| `network` | 否 | TRON network: mainnet, nile, or shasta (default: mainnet) |
+| `network` | 否 | TRON network: mainnet or nile (defaults to the deployment network) |
 | `positionManagerAddress` | 是 | SUNSWAP V3 NonfungiblePositionManager contract address. |
 | `abi` | 否 | Optional position manager ABI; if omitted, TronWeb will attempt to infer it. |
 | `token0` | 是 | Token0 contract address. |
@@ -432,11 +432,11 @@ Mint a new SUNSWAP V3 concentrated liquidity position. Supports auto-compute: if
 
 Increase liquidity of an existing SUNSWAP V3 position. If only one of amount0Desired/amount1Desired is provided along with token0/token1/fee, the other is auto-calculated. amountMin defaults to 5% slippage; deadline defaults to now + 30 min.
 
-- 风险: `write, destructive`
+- 风险: `write, destructive, open-world`
 
 | 参数 | 必填 | 说明 / 默认行为 |
 | --- | --- | --- |
-| `network` | 否 | TRON network: mainnet, nile, or shasta (default: mainnet) |
+| `network` | 否 | TRON network: mainnet or nile (defaults to the deployment network) |
 | `positionManagerAddress` | 是 | SUNSWAP V3 NonfungiblePositionManager contract address. |
 | `abi` | 否 | Optional position manager ABI. |
 | `tokenId` | 是 | Token ID of the V3 position NFT. |
@@ -455,11 +455,11 @@ Increase liquidity of an existing SUNSWAP V3 position. If only one of amount0Des
 
 Decrease liquidity of an existing SUNSWAP V3 position. If token0/token1/fee are provided, amount0Min/amount1Min are auto-calculated from V3 math with 5% slippage. deadline defaults to now + 30 min.
 
-- 风险: `write, destructive`
+- 风险: `write, destructive, open-world`
 
 | 参数 | 必填 | 说明 / 默认行为 |
 | --- | --- | --- |
-| `network` | 否 | TRON network: mainnet, nile, or shasta (default: mainnet) |
+| `network` | 否 | TRON network: mainnet or nile (defaults to the deployment network) |
 | `positionManagerAddress` | 是 | SUNSWAP V3 NonfungiblePositionManager contract address. |
 | `abi` | 否 | Optional position manager ABI. |
 | `tokenId` | 是 | Token ID of the V3 position NFT. |
@@ -475,7 +475,7 @@ Decrease liquidity of an existing SUNSWAP V3 position. If token0/token1/fee are 
 
 Mint a new SUNSWAP V4 concentrated liquidity position. Uses Permit2 for token authorization. If pool doesn't exist, provide sqrtPriceX96 to auto-create. Supports auto-compute: if tickLower/tickUpper are omitted, defaults to ±100*tickSpacing from current tick; if only one amount is provided, calculates the other.
 
-- 风险: `write, destructive`
+- 风险: `write, destructive, open-world`
 
 | 参数 | 必填 | 说明 / 默认行为 |
 | --- | --- | --- |
@@ -497,7 +497,7 @@ Mint a new SUNSWAP V4 concentrated liquidity position. Uses Permit2 for token au
 
 Increase liquidity of an existing SUNSWAP V4 position. Uses Permit2 for token authorization. Requires token0/token1 for proper authorization. If only one amount is provided, calculates the other from position tick range.
 
-- 风险: `write, destructive`
+- 风险: `write, destructive, open-world`
 
 | 参数 | 必填 | 说明 / 默认行为 |
 | --- | --- | --- |
@@ -515,7 +515,7 @@ Increase liquidity of an existing SUNSWAP V4 position. Uses Permit2 for token au
 
 Decrease liquidity of an existing SUNSWAP V4 position. Withdrawn tokens are sent to the caller via CLOSE_CURRENCY action.
 
-- 风险: `write, destructive`
+- 风险: `write, destructive, open-world`
 
 | 参数 | 必填 | 说明 / 默认行为 |
 | --- | --- | --- |
@@ -534,7 +534,7 @@ Decrease liquidity of an existing SUNSWAP V4 position. Withdrawn tokens are sent
 
 Collect accrued fees from an existing SUNSWAP V4 position. Uses CLOSE_CURRENCY to collect all accumulated fees.
 
-- 风险: `write, destructive`
+- 风险: `write, destructive, open-world`
 
 | 参数 | 必填 | 说明 / 默认行为 |
 | --- | --- | --- |

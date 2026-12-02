@@ -833,7 +833,7 @@
         "readOnlyHint": true,
         "destructiveHint": false,
         "idempotentHint": true,
-        "openWorldHint": false
+        "openWorldHint": true
       },
       "source": "src/tools/sunswap.ts"
     },
@@ -844,7 +844,7 @@
         {
           "name": "network",
           "required": false,
-          "description": "TRON network: mainnet, nile, or shasta (default: mainnet)"
+          "description": "TRON network: mainnet or nile (defaults to the deployment network)"
         },
         {
           "name": "positionManagerAddress",
@@ -871,7 +871,7 @@
         "readOnlyHint": false,
         "destructiveHint": true,
         "idempotentHint": false,
-        "openWorldHint": false
+        "openWorldHint": true
       },
       "source": "src/tools/sunswap.ts"
     },
@@ -899,7 +899,7 @@
         "readOnlyHint": true,
         "destructiveHint": false,
         "idempotentHint": true,
-        "openWorldHint": false
+        "openWorldHint": true
       },
       "source": "src/tools/sunswap.ts"
     },
@@ -937,7 +937,7 @@
         "readOnlyHint": true,
         "destructiveHint": false,
         "idempotentHint": true,
-        "openWorldHint": false
+        "openWorldHint": true
       },
       "source": "src/tools/sunswap.ts"
     },
@@ -948,7 +948,7 @@
         {
           "name": "network",
           "required": false,
-          "description": "TRON network: mainnet, nile, or shasta (default: mainnet)"
+          "description": "TRON network: mainnet or nile (defaults to the deployment network)"
         },
         {
           "name": "routerAddress",
@@ -980,7 +980,7 @@
         "readOnlyHint": false,
         "destructiveHint": true,
         "idempotentHint": false,
-        "openWorldHint": false
+        "openWorldHint": true
       },
       "source": "src/tools/sunswap.ts"
     },
@@ -1014,7 +1014,7 @@
         {
           "name": "network",
           "required": false,
-          "description": "TRON network: mainnet, nile, or shasta (default: mainnet)"
+          "description": "TRON network: mainnet or nile (defaults to the deployment network)"
         },
         {
           "name": "routerAddress",
@@ -1071,7 +1071,7 @@
         "readOnlyHint": false,
         "destructiveHint": true,
         "idempotentHint": false,
-        "openWorldHint": false
+        "openWorldHint": true
       },
       "source": "src/tools/sunswap.ts"
     },
@@ -1082,7 +1082,7 @@
         {
           "name": "network",
           "required": false,
-          "description": "TRON network: mainnet, nile, or shasta (default: mainnet)"
+          "description": "TRON network: mainnet or nile (defaults to the deployment network)"
         },
         {
           "name": "routerAddress",
@@ -1134,7 +1134,7 @@
         "readOnlyHint": false,
         "destructiveHint": true,
         "idempotentHint": false,
-        "openWorldHint": false
+        "openWorldHint": true
       },
       "source": "src/tools/sunswap.ts"
     },
@@ -1145,7 +1145,7 @@
         {
           "name": "network",
           "required": false,
-          "description": "TRON network: mainnet, nile, or shasta (default: mainnet)"
+          "description": "TRON network: mainnet or nile (defaults to the deployment network)"
         },
         {
           "name": "positionManagerAddress",
@@ -1217,7 +1217,7 @@
         "readOnlyHint": false,
         "destructiveHint": true,
         "idempotentHint": false,
-        "openWorldHint": false
+        "openWorldHint": true
       },
       "source": "src/tools/sunswap.ts"
     },
@@ -1228,7 +1228,7 @@
         {
           "name": "network",
           "required": false,
-          "description": "TRON network: mainnet, nile, or shasta (default: mainnet)"
+          "description": "TRON network: mainnet or nile (defaults to the deployment network)"
         },
         {
           "name": "positionManagerAddress",
@@ -1300,7 +1300,7 @@
         "readOnlyHint": false,
         "destructiveHint": true,
         "idempotentHint": false,
-        "openWorldHint": false
+        "openWorldHint": true
       },
       "source": "src/tools/sunswap.ts"
     },
@@ -1311,7 +1311,7 @@
         {
           "name": "network",
           "required": false,
-          "description": "TRON network: mainnet, nile, or shasta (default: mainnet)"
+          "description": "TRON network: mainnet or nile (defaults to the deployment network)"
         },
         {
           "name": "positionManagerAddress",
@@ -1368,7 +1368,7 @@
         "readOnlyHint": false,
         "destructiveHint": true,
         "idempotentHint": false,
-        "openWorldHint": false
+        "openWorldHint": true
       },
       "source": "src/tools/sunswap.ts"
     },
@@ -1446,7 +1446,7 @@
         "readOnlyHint": false,
         "destructiveHint": true,
         "idempotentHint": false,
-        "openWorldHint": false
+        "openWorldHint": true
       },
       "source": "src/tools/sunswap.ts"
     },
@@ -1504,7 +1504,7 @@
         "readOnlyHint": false,
         "destructiveHint": true,
         "idempotentHint": false,
-        "openWorldHint": false
+        "openWorldHint": true
       },
       "source": "src/tools/sunswap.ts"
     },
@@ -1567,7 +1567,7 @@
         "readOnlyHint": false,
         "destructiveHint": true,
         "idempotentHint": false,
-        "openWorldHint": false
+        "openWorldHint": true
       },
       "source": "src/tools/sunswap.ts"
     },
@@ -1610,7 +1610,7 @@
         "readOnlyHint": false,
         "destructiveHint": true,
         "idempotentHint": false,
-        "openWorldHint": false
+        "openWorldHint": true
       },
       "source": "src/tools/sunswap.ts"
     },

@@ -294,7 +294,7 @@ Source of truth: `src/tools/sunswap.ts`. Parameter behavior, defaults, and MCP a
 
 Get the active TRON wallet address for SUN.IO/SUNSWAP interactions.
 
-- Risk: `read-only, idempotent`
+- Risk: `read-only, idempotent, open-world`
 
 | Parameter | Required | Description / default behavior |
 | --- | --- | --- |
@@ -304,11 +304,11 @@ Get the active TRON wallet address for SUN.IO/SUNSWAP interactions.
 
 Collect accrued fees from an existing SUNSWAP V3-style position. Before executing, estimates claimable fees via a read-only collect call.
 
-- Risk: `write, destructive`
+- Risk: `write, destructive, open-world`
 
 | Parameter | Required | Description / default behavior |
 | --- | --- | --- |
-| `network` | no | TRON network: mainnet, nile, or shasta (default: mainnet) |
+| `network` | no | TRON network: mainnet or nile (defaults to the deployment network) |
 | `positionManagerAddress` | yes | SUNSWAP V3 NonfungiblePositionManager contract address. |
 | `abi` | no | Optional position manager ABI; if omitted, TronWeb will attempt to infer it. |
 | `tokenId` | yes | Token ID of the V3 position NFT. |
@@ -318,7 +318,7 @@ Collect accrued fees from an existing SUNSWAP V3-style position. Before executin
 
 Get TRX and TRC20 balances for a wallet on TRON, useful for SUN.IO/SUNSWAP portfolio views.
 
-- Risk: `read-only, idempotent`
+- Risk: `read-only, idempotent, open-world`
 
 | Parameter | Required | Description / default behavior |
 | --- | --- | --- |
@@ -330,7 +330,7 @@ Get TRX and TRC20 balances for a wallet on TRON, useful for SUN.IO/SUNSWAP portf
 
 Estimate SUNSWAP smart router swap results (exact input) by calling its quote/view function.
 
-- Risk: `read-only, idempotent`
+- Risk: `read-only, idempotent, open-world`
 
 | Parameter | Required | Description / default behavior |
 | --- | --- | --- |
@@ -344,11 +344,11 @@ Estimate SUNSWAP smart router swap results (exact input) by calling its quote/vi
 
 Execute SUNSWAP smart router swapExactInput (or equivalent) using the pattern: get params -> build unsigned tx -> wallet sign -> broadcast.
 
-- Risk: `write, destructive`
+- Risk: `write, destructive, open-world`
 
 | Parameter | Required | Description / default behavior |
 | --- | --- | --- |
-| `network` | no | TRON network: mainnet, nile, or shasta (default: mainnet) |
+| `network` | no | TRON network: mainnet or nile (defaults to the deployment network) |
 | `routerAddress` | yes | Smart router contract address. |
 | `functionName` | no | Swap function name on the router (default: swapExactInput). |
 | `args` | yes | Arguments passed to the router swap function, in ABI order. |
@@ -370,11 +370,11 @@ Get latest token prices from SUN.IO / SUNSWAP public API using token addresses a
 
 Add liquidity to a SUNSWAP V2-style pool. If tokenA or tokenB is native TRX (T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb), addLiquidityETH is used automatically; otherwise addLiquidity(tokenA, tokenB, ...) is used.
 
-- Risk: `write, destructive`
+- Risk: `write, destructive, open-world`
 
 | Parameter | Required | Description / default behavior |
 | --- | --- | --- |
-| `network` | no | TRON network: mainnet, nile, or shasta (default: mainnet) |
+| `network` | no | TRON network: mainnet or nile (defaults to the deployment network) |
 | `routerAddress` | yes | SUNSWAP V2 router contract address. |
 | `abi` | no | Optional router ABI; if omitted, TronWeb will attempt to infer it. |
 | `tokenA` | yes | Token A contract address. |
@@ -390,11 +390,11 @@ Add liquidity to a SUNSWAP V2-style pool. If tokenA or tokenB is native TRX (T9y
 
 Remove liquidity from a SUNSWAP V2-style pool. If tokenA or tokenB is native TRX (T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb), removeLiquidityETH is used automatically; otherwise removeLiquidity(...) is used.
 
-- Risk: `write, destructive`
+- Risk: `write, destructive, open-world`
 
 | Parameter | Required | Description / default behavior |
 | --- | --- | --- |
-| `network` | no | TRON network: mainnet, nile, or shasta (default: mainnet) |
+| `network` | no | TRON network: mainnet or nile (defaults to the deployment network) |
 | `routerAddress` | yes | SUNSWAP V2 router contract address. |
 | `abi` | no | Optional router ABI; if omitted, TronWeb will attempt to infer it. |
 | `tokenA` | yes | Token A underlying contract address in the V2 pool (LP token is derived automatically from the factory). |
@@ -409,11 +409,11 @@ Remove liquidity from a SUNSWAP V2-style pool. If tokenA or tokenB is native TRX
 
 Mint a new SUNSWAP V3 concentrated liquidity position. Supports auto-compute: if fee is omitted, defaults to 3000; if tickLower/tickUpper are omitted, reads pool currentTick and sets ±50*tickSpacing; if only one of amount0Desired/amount1Desired is provided, calculates the other from V3 math.
 
-- Risk: `write, destructive`
+- Risk: `write, destructive, open-world`
 
 | Parameter | Required | Description / default behavior |
 | --- | --- | --- |
-| `network` | no | TRON network: mainnet, nile, or shasta (default: mainnet) |
+| `network` | no | TRON network: mainnet or nile (defaults to the deployment network) |
 | `positionManagerAddress` | yes | SUNSWAP V3 NonfungiblePositionManager contract address. |
 | `abi` | no | Optional position manager ABI; if omitted, TronWeb will attempt to infer it. |
 | `token0` | yes | Token0 contract address. |
@@ -432,11 +432,11 @@ Mint a new SUNSWAP V3 concentrated liquidity position. Supports auto-compute: if
 
 Increase liquidity of an existing SUNSWAP V3 position. If only one of amount0Desired/amount1Desired is provided along with token0/token1/fee, the other is auto-calculated. amountMin defaults to 5% slippage; deadline defaults to now + 30 min.
 
-- Risk: `write, destructive`
+- Risk: `write, destructive, open-world`
 
 | Parameter | Required | Description / default behavior |
 | --- | --- | --- |
-| `network` | no | TRON network: mainnet, nile, or shasta (default: mainnet) |
+| `network` | no | TRON network: mainnet or nile (defaults to the deployment network) |
 | `positionManagerAddress` | yes | SUNSWAP V3 NonfungiblePositionManager contract address. |
 | `abi` | no | Optional position manager ABI. |
 | `tokenId` | yes | Token ID of the V3 position NFT. |
@@ -455,11 +455,11 @@ Increase liquidity of an existing SUNSWAP V3 position. If only one of amount0Des
 
 Decrease liquidity of an existing SUNSWAP V3 position. If token0/token1/fee are provided, amount0Min/amount1Min are auto-calculated from V3 math with 5% slippage. deadline defaults to now + 30 min.
 
-- Risk: `write, destructive`
+- Risk: `write, destructive, open-world`
 
 | Parameter | Required | Description / default behavior |
 | --- | --- | --- |
-| `network` | no | TRON network: mainnet, nile, or shasta (default: mainnet) |
+| `network` | no | TRON network: mainnet or nile (defaults to the deployment network) |
 | `positionManagerAddress` | yes | SUNSWAP V3 NonfungiblePositionManager contract address. |
 | `abi` | no | Optional position manager ABI. |
 | `tokenId` | yes | Token ID of the V3 position NFT. |
@@ -475,7 +475,7 @@ Decrease liquidity of an existing SUNSWAP V3 position. If token0/token1/fee are 
 
 Mint a new SUNSWAP V4 concentrated liquidity position. Uses Permit2 for token authorization. If pool doesn't exist, provide sqrtPriceX96 to auto-create. Supports auto-compute: if tickLower/tickUpper are omitted, defaults to ±100*tickSpacing from current tick; if only one amount is provided, calculates the other.
 
-- Risk: `write, destructive`
+- Risk: `write, destructive, open-world`
 
 | Parameter | Required | Description / default behavior |
 | --- | --- | --- |
@@ -497,7 +497,7 @@ Mint a new SUNSWAP V4 concentrated liquidity position. Uses Permit2 for token au
 
 Increase liquidity of an existing SUNSWAP V4 position. Uses Permit2 for token authorization. Requires token0/token1 for proper authorization. If only one amount is provided, calculates the other from position tick range.
 
-- Risk: `write, destructive`
+- Risk: `write, destructive, open-world`
 
 | Parameter | Required | Description / default behavior |
 | --- | --- | --- |
@@ -515,7 +515,7 @@ Increase liquidity of an existing SUNSWAP V4 position. Uses Permit2 for token au
 
 Decrease liquidity of an existing SUNSWAP V4 position. Withdrawn tokens are sent to the caller via CLOSE_CURRENCY action.
 
-- Risk: `write, destructive`
+- Risk: `write, destructive, open-world`
 
 | Parameter | Required | Description / default behavior |
 | --- | --- | --- |
@@ -534,7 +534,7 @@ Decrease liquidity of an existing SUNSWAP V4 position. Withdrawn tokens are sent
 
 Collect accrued fees from an existing SUNSWAP V4 position. Uses CLOSE_CURRENCY to collect all accumulated fees.
 
-- Risk: `write, destructive`
+- Risk: `write, destructive, open-world`
 
 | Parameter | Required | Description / default behavior |
 | --- | --- | --- |

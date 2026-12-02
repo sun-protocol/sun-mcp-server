@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { TronWeb } from 'tronweb'
 import type { RegisterToolFn } from '../types'
 import type { SunKit, SunAPI } from '@sun-protocol/sun-kit'
 import { getWalletAddress } from '../wallet'
@@ -71,15 +72,17 @@ const CANONICAL_SWAP_SELECTORS: Readonly<Record<string, string>> = {
     'swapExactETHForTokensSupportingFeeOnTransferTokens(uint256,address[],address,uint256)',
 }
 
-function normalizeSwapRouterNetwork(network?: string): 'mainnet' | 'nile' {
-  const raw = (network ?? 'mainnet').trim().toLowerCase()
-  if (!raw || raw === 'mainnet' || raw === 'tron' || raw === 'trx' || raw === 'tron:728126428') {
+type SwapNetwork = 'mainnet' | 'nile'
+
+function resolveSwapNetwork(network: string | undefined, defaultNetwork: string): SwapNetwork {
+  const raw = (network?.trim() || defaultNetwork).trim().toLowerCase()
+  if (raw === 'mainnet' || raw === 'tron' || raw === 'trx' || raw === 'tron:728126428') {
     return 'mainnet'
   }
   if (raw === 'nile' || raw === 'testnet' || raw === 'tron:3448148188') {
     return 'nile'
   }
-  throw new Error(`Unsupported network "${network}". Supported networks: mainnet, nile.`)
+  throw new Error(`Unsupported network "${raw}". Supported networks: mainnet, nile.`)
 }
 
 function parseUintValue(value: unknown, fieldName: string): bigint {
@@ -117,15 +120,49 @@ function assertNonEmptyAddressArray(value: unknown, fieldName: string, minLength
   })
 }
 
-function assertRecipientMatchesActiveWallet(recipient: unknown, activeWalletAddress: string): void {
-  if (typeof recipient !== 'string' || !recipient.trim()) {
-    throw new Error('Swap recipient address must be a non-empty string.')
-  }
-  if (recipient.trim() !== activeWalletAddress) {
-    throw new Error(
-      `Swap recipient "${recipient.trim()}" must match the active wallet address "${activeWalletAddress}".`,
+function abiAddress(value: unknown): string {
+  if (typeof value === 'string') {
+    const address = value.trim()
+    if (/^0x[0-9a-fA-F]{40}$/.test(address)) {
+      const hex = address.slice(2)
+      const mixedCase = hex !== hex.toLowerCase() && hex !== hex.toUpperCase()
+      if (mixedCase && TronWeb.address.toChecksumAddress('41' + hex).slice(2) !== hex) {
+        throw new Error('Invalid address checksum.')
+      }
+      return address.toLowerCase()
+    }
+    if (
+      (/^41[0-9a-fA-F]{40}$/.test(address) || /^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(address)) &&
+      TronWeb.isAddress(address)
     )
+      return `0x${TronWeb.address.toHex(address).slice(2).toLowerCase()}`
   }
+  throw new Error('Invalid TRON address.')
+}
+
+function walletRecipient(recipient: unknown, activeWalletAddress: string): string {
+  const normalized = abiAddress(recipient)
+  if (normalized !== abiAddress(activeWalletAddress)) {
+    throw new Error('Swap recipient must match the active wallet address.')
+  }
+  return normalized
+}
+
+// Allowlists contain canonical Base58Check addresses. Convert only full TRON hex targets.
+function canonicalContractTarget(input: string): string {
+  const address = input.trim()
+  return /^41[0-9a-fA-F]{40}$/.test(address) ? TronWeb.address.fromHex(address) : address
+}
+
+// SunKit expands ABI tuples to unnamed types. Give the encoder values in ABI order.
+function orderedTuple(value: unknown, fields: readonly string[]): unknown[] {
+  if (Array.isArray(value) && value.length === fields.length) return [...value]
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    const record = value as Record<string, unknown>
+    if (fields.every((field) => Object.prototype.hasOwnProperty.call(record, field)))
+      return fields.map((field) => record[field])
+  }
+  throw new Error(`Expected tuple fields: ${fields.join(', ')}.`)
 }
 
 function expandAbiInputType(input: unknown): string {
@@ -190,14 +227,16 @@ function validateAndFilterSwapAbi(
   return [matchingEntries[0]]
 }
 
-async function validateSwapExactInputRequest(input: {
-  network?: string
-  routerAddress: string
-  functionName?: string
-  args: unknown[]
-  value?: string
-  abi?: unknown[]
-}): Promise<{
+async function validateSwapExactInputRequest(
+  network: SwapNetwork,
+  input: {
+    routerAddress: string
+    functionName?: string
+    args: unknown[]
+    value?: string
+    abi?: unknown[]
+  },
+): Promise<{
   network: 'mainnet' | 'nile'
   routerAddress: string
   functionName: string
@@ -205,8 +244,7 @@ async function validateSwapExactInputRequest(input: {
   value?: string
   abi?: unknown[]
 }> {
-  const network = normalizeSwapRouterNetwork(input.network)
-  const routerAddress = input.routerAddress.trim()
+  const routerAddress = canonicalContractTarget(input.routerAddress)
   const routerKind = ALLOWED_SWAP_ROUTERS_BY_NETWORK[network].get(routerAddress)
   if (!routerKind) {
     throw new Error(
@@ -239,6 +277,7 @@ async function validateSwapExactInputRequest(input: {
     throw new Error('Swap arguments (args) must be an array.')
   }
 
+  const args = [...input.args]
   const rawValue = input.value?.trim()
   const callValue =
     rawValue !== undefined && rawValue !== '' ? parseUintValue(rawValue, 'value') : 0n
@@ -272,36 +311,14 @@ async function validateSwapExactInputRequest(input: {
     }
     rawFees.forEach((v, idx) => parseUintValue(v, `args[3][${idx}]`))
 
-    let amountIn: bigint
-    let recipient: unknown
-    if (Array.isArray(rawData)) {
-      if (rawData.length !== 4) {
-        throw new Error(
-          'args[4] (SwapData tuple) must have 4 elements: [amountIn, amountOutMin, to, deadline].',
-        )
-      }
-      amountIn = parseUintValue(rawData[0], 'args[4][0] (amountIn)')
-      parseUintValue(rawData[1], 'args[4][1] (amountOutMin)')
-      recipient = rawData[2]
-      if (parseUintValue(rawData[3], 'args[4][3] (deadline)') <= 0n) {
-        throw new Error('args[4][3] (deadline) must be greater than 0.')
-      }
-    } else if (rawData && typeof rawData === 'object') {
-      const dataObj = rawData as Record<string, unknown>
-      amountIn = parseUintValue(dataObj.amountIn, 'args[4].amountIn')
-      parseUintValue(dataObj.amountOutMin, 'args[4].amountOutMin')
-      recipient = dataObj.to
-      if (parseUintValue(dataObj.deadline, 'args[4].deadline') <= 0n) {
-        throw new Error('args[4].deadline must be greater than 0.')
-      }
-    } else {
-      throw new Error('args[4] (data) must be a SwapData tuple array or object.')
+    const data = orderedTuple(rawData, ['amountIn', 'amountOutMin', 'to', 'deadline'])
+    const amountIn = parseUintValue(data[0], 'amountIn')
+    parseUintValue(data[1], 'amountOutMin')
+    if (amountIn <= 0n || parseUintValue(data[3], 'deadline') <= 0n) {
+      throw new Error('Swap amountIn and deadline must be greater than 0.')
     }
-
-    if (amountIn <= 0n) {
-      throw new Error('Swap amountIn must be greater than 0.')
-    }
-    assertRecipientMatchesActiveWallet(recipient, activeWalletAddress)
+    data[2] = walletRecipient(data[2], activeWalletAddress)
+    args[4] = data
 
     const isNativeTrxIn = NATIVE_TRX_ADDRESSES.has(path[0])
     if (isNativeTrxIn) {
@@ -325,7 +342,7 @@ async function validateSwapExactInputRequest(input: {
       }
       parseUintValue(input.args[1], 'args[1] (amountOutMin)')
       assertNonEmptyAddressArray(input.args[2], 'args[2] (path)', 2)
-      assertRecipientMatchesActiveWallet(input.args[3], activeWalletAddress)
+      args[3] = walletRecipient(input.args[3], activeWalletAddress)
       if (parseUintValue(input.args[4], 'args[4] (deadline)') <= 0n) {
         throw new Error('args[4] (deadline) must be greater than 0.')
       }
@@ -338,7 +355,7 @@ async function validateSwapExactInputRequest(input: {
       }
       parseUintValue(input.args[0], 'args[0] (amountOutMin)')
       assertNonEmptyAddressArray(input.args[1], 'args[1] (path)', 2)
-      assertRecipientMatchesActiveWallet(input.args[2], activeWalletAddress)
+      args[2] = walletRecipient(input.args[2], activeWalletAddress)
       if (parseUintValue(input.args[3], 'args[3] (deadline)') <= 0n) {
         throw new Error('args[3] (deadline) must be greater than 0.')
       }
@@ -350,75 +367,38 @@ async function validateSwapExactInputRequest(input: {
     if (input.args.length !== 1) {
       throw new Error(`${functionName} requires exactly 1 tuple argument.`)
     }
-    const rawParams = input.args[0]
-    let recipient: unknown
-    let amountIn: bigint
-    if (functionName === 'exactInput') {
-      if (Array.isArray(rawParams)) {
-        if (rawParams.length !== 5) {
-          throw new Error(
-            'exactInput tuple requires 5 elements: [path, recipient, deadline, amountIn, amountOutMinimum].',
-          )
-        }
-        if (typeof rawParams[0] !== 'string' || !rawParams[0].trim()) {
-          throw new Error('exactInput path must be a non-empty encoded bytes string.')
-        }
-        recipient = rawParams[1]
-        if (parseUintValue(rawParams[2], 'deadline') <= 0n) {
-          throw new Error('deadline must be greater than 0.')
-        }
-        amountIn = parseUintValue(rawParams[3], 'amountIn')
-        parseUintValue(rawParams[4], 'amountOutMinimum')
-      } else if (rawParams && typeof rawParams === 'object') {
-        const obj = rawParams as Record<string, unknown>
-        if (typeof obj.path !== 'string' || !obj.path.trim()) {
-          throw new Error('exactInput path must be a non-empty encoded bytes string.')
-        }
-        recipient = obj.recipient
-        if (parseUintValue(obj.deadline, 'deadline') <= 0n) {
-          throw new Error('deadline must be greater than 0.')
-        }
-        amountIn = parseUintValue(obj.amountIn, 'amountIn')
-        parseUintValue(obj.amountOutMinimum, 'amountOutMinimum')
-      } else {
-        throw new Error('exactInput argument must be a tuple array or object.')
-      }
-    } else {
-      if (Array.isArray(rawParams)) {
-        if (rawParams.length !== 8) {
-          throw new Error(
-            'exactInputSingle tuple requires 8 elements: [tokenIn, tokenOut, fee, recipient, deadline, amountIn, amountOutMinimum, sqrtPriceLimitX96].',
-          )
-        }
-        assertNonEmptyAddressArray([rawParams[0], rawParams[1]], 'tokenIn/tokenOut', 2)
-        parseUintValue(rawParams[2], 'fee')
-        recipient = rawParams[3]
-        if (parseUintValue(rawParams[4], 'deadline') <= 0n) {
-          throw new Error('deadline must be greater than 0.')
-        }
-        amountIn = parseUintValue(rawParams[5], 'amountIn')
-        parseUintValue(rawParams[6], 'amountOutMinimum')
-        parseUintValue(rawParams[7], 'sqrtPriceLimitX96')
-      } else if (rawParams && typeof rawParams === 'object') {
-        const obj = rawParams as Record<string, unknown>
-        assertNonEmptyAddressArray([obj.tokenIn, obj.tokenOut], 'tokenIn/tokenOut', 2)
-        parseUintValue(obj.fee, 'fee')
-        recipient = obj.recipient
-        if (parseUintValue(obj.deadline, 'deadline') <= 0n) {
-          throw new Error('deadline must be greater than 0.')
-        }
-        amountIn = parseUintValue(obj.amountIn, 'amountIn')
-        parseUintValue(obj.amountOutMinimum, 'amountOutMinimum')
-        parseUintValue(obj.sqrtPriceLimitX96, 'sqrtPriceLimitX96')
-      } else {
-        throw new Error('exactInputSingle argument must be a tuple array or object.')
-      }
+    // Both V3 tuples contain the same recipient/deadline/amountIn/minimum tail.
+    const single = functionName === 'exactInputSingle'
+    const fields = single
+      ? [
+          'tokenIn',
+          'tokenOut',
+          'fee',
+          'recipient',
+          'deadline',
+          'amountIn',
+          'amountOutMinimum',
+          'sqrtPriceLimitX96',
+        ]
+      : ['path', 'recipient', 'deadline', 'amountIn', 'amountOutMinimum']
+    const params = orderedTuple(input.args[0], fields)
+    if (single) {
+      params[0] = abiAddress(params[0])
+      params[1] = abiAddress(params[1])
+      parseUintValue(params[2], 'fee')
+      parseUintValue(params[7], 'sqrtPriceLimitX96')
+    } else if (typeof params[0] !== 'string' || !params[0].trim()) {
+      throw new Error('exactInput path must be a non-empty encoded bytes string.')
     }
-
-    if (amountIn <= 0n) {
-      throw new Error('Swap amountIn must be greater than 0.')
+    const recipientIndex = fields.indexOf('recipient')
+    params[recipientIndex] = walletRecipient(params[recipientIndex], activeWalletAddress)
+    const deadline = parseUintValue(params[recipientIndex + 1], 'deadline')
+    const amountIn = parseUintValue(params[recipientIndex + 2], 'amountIn')
+    parseUintValue(params[recipientIndex + 3], 'amountOutMinimum')
+    if (deadline <= 0n || amountIn <= 0n) {
+      throw new Error('Swap amountIn and deadline must be greater than 0.')
     }
-    assertRecipientMatchesActiveWallet(recipient, activeWalletAddress)
+    args[0] = params
     if (callValue > 0n && callValue !== amountIn) {
       throw new Error(
         `Attached TRX value (${callValue.toString()}) must equal amountIn (${amountIn.toString()}) when attaching TRX.`,
@@ -432,7 +412,7 @@ async function validateSwapExactInputRequest(input: {
     network,
     routerAddress,
     functionName,
-    args: input.args,
+    args,
     value: callValue > 0n ? callValue.toString() : undefined,
     abi: validatedAbi,
   }
@@ -458,11 +438,10 @@ const ALLOWED_V3_POSITION_MANAGERS_BY_NETWORK: Record<'mainnet' | 'nile', Readon
 }
 
 function validateAllowedV2Router(
-  networkInput: string | undefined,
+  network: SwapNetwork,
   routerAddressInput: string,
 ): { network: 'mainnet' | 'nile'; routerAddress: string } {
-  const network = normalizeSwapRouterNetwork(networkInput)
-  const routerAddress = routerAddressInput.trim()
+  const routerAddress = canonicalContractTarget(routerAddressInput)
   if (!ALLOWED_V2_ROUTERS_BY_NETWORK[network].has(routerAddress)) {
     throw new Error(
       `Router address "${routerAddress}" is not an allowed official SUNSwap V2 Router on ${network}.`,
@@ -472,11 +451,10 @@ function validateAllowedV2Router(
 }
 
 function validateAllowedV3PositionManager(
-  networkInput: string | undefined,
+  network: SwapNetwork,
   positionManagerAddressInput: string,
 ): { network: 'mainnet' | 'nile'; positionManagerAddress: string } {
-  const network = normalizeSwapRouterNetwork(networkInput)
-  const positionManagerAddress = positionManagerAddressInput.trim()
+  const positionManagerAddress = canonicalContractTarget(positionManagerAddressInput)
   if (!ALLOWED_V3_POSITION_MANAGERS_BY_NETWORK[network].has(positionManagerAddress)) {
     throw new Error(
       `Position manager address "${positionManagerAddress}" is not an allowed official SUNSwap V3 NonfungiblePositionManager on ${network}.`,
@@ -534,7 +512,7 @@ export function registerSunswapTools(registerTool: RegisterToolFn, deps: Sunswap
         requiresWallet: true,
         destructiveHint: false,
         idempotentHint: true,
-        openWorldHint: false,
+        openWorldHint: true,
       },
     },
     async ({ network }: { network?: string }) => {
@@ -568,7 +546,7 @@ export function registerSunswapTools(registerTool: RegisterToolFn, deps: Sunswap
         network: z
           .string()
           .optional()
-          .describe('TRON network: mainnet, nile, or shasta (default: mainnet)'),
+          .describe('TRON network: mainnet or nile (defaults to the deployment network)'),
         positionManagerAddress: z
           .string()
           .describe('SUNSWAP V3 NonfungiblePositionManager contract address.'),
@@ -589,7 +567,7 @@ export function registerSunswapTools(registerTool: RegisterToolFn, deps: Sunswap
         readOnlyHint: false,
         destructiveHint: true,
         idempotentHint: false,
-        openWorldHint: false,
+        openWorldHint: true,
       },
     },
     async (input: {
@@ -601,7 +579,7 @@ export function registerSunswapTools(registerTool: RegisterToolFn, deps: Sunswap
     }) => {
       try {
         const { network, positionManagerAddress } = validateAllowedV3PositionManager(
-          input.network,
+          resolveSwapNetwork(input.network, kit.network),
           input.positionManagerAddress,
         )
         const recipient = await resolveAndValidateOptionalRecipient(input.recipient)
@@ -670,7 +648,7 @@ export function registerSunswapTools(registerTool: RegisterToolFn, deps: Sunswap
         readOnlyHint: true,
         destructiveHint: false,
         idempotentHint: true,
-        openWorldHint: false,
+        openWorldHint: true,
       },
     },
     async ({
@@ -746,7 +724,7 @@ export function registerSunswapTools(registerTool: RegisterToolFn, deps: Sunswap
         readOnlyHint: true,
         destructiveHint: false,
         idempotentHint: true,
-        openWorldHint: false,
+        openWorldHint: true,
       },
     },
     async (input: {
@@ -797,7 +775,7 @@ export function registerSunswapTools(registerTool: RegisterToolFn, deps: Sunswap
         network: z
           .string()
           .optional()
-          .describe('TRON network: mainnet, nile, or shasta (default: mainnet)'),
+          .describe('TRON network: mainnet or nile (defaults to the deployment network)'),
         routerAddress: z.string().describe('Smart router contract address.'),
         functionName: z
           .string()
@@ -820,7 +798,7 @@ export function registerSunswapTools(registerTool: RegisterToolFn, deps: Sunswap
         readOnlyHint: false,
         destructiveHint: true,
         idempotentHint: false,
-        openWorldHint: false,
+        openWorldHint: true,
       },
     },
     async (input: {
@@ -832,7 +810,10 @@ export function registerSunswapTools(registerTool: RegisterToolFn, deps: Sunswap
       abi?: any[]
     }) => {
       try {
-        const validated = await validateSwapExactInputRequest(input)
+        const validated = await validateSwapExactInputRequest(
+          resolveSwapNetwork(input.network, kit.network),
+          input,
+        )
         const txResult = await kit.swapExactInput(validated)
 
         return {
@@ -921,7 +902,7 @@ export function registerSunswapTools(registerTool: RegisterToolFn, deps: Sunswap
         network: z
           .string()
           .optional()
-          .describe('TRON network: mainnet, nile, or shasta (default: mainnet)'),
+          .describe('TRON network: mainnet or nile (defaults to the deployment network)'),
         routerAddress: z.string().describe('SUNSWAP V2 router contract address.'),
         abi: z
           .array(z.any())
@@ -961,7 +942,7 @@ export function registerSunswapTools(registerTool: RegisterToolFn, deps: Sunswap
         readOnlyHint: false,
         destructiveHint: true,
         idempotentHint: false,
-        openWorldHint: false,
+        openWorldHint: true,
       },
     },
     async (input: {
@@ -979,7 +960,7 @@ export function registerSunswapTools(registerTool: RegisterToolFn, deps: Sunswap
     }) => {
       try {
         const { network, routerAddress } = validateAllowedV2Router(
-          input.network,
+          resolveSwapNetwork(input.network, kit.network),
           input.routerAddress,
         )
         const to = await resolveAndValidateOptionalRecipient(input.to)
@@ -1023,7 +1004,7 @@ export function registerSunswapTools(registerTool: RegisterToolFn, deps: Sunswap
         network: z
           .string()
           .optional()
-          .describe('TRON network: mainnet, nile, or shasta (default: mainnet)'),
+          .describe('TRON network: mainnet or nile (defaults to the deployment network)'),
         routerAddress: z.string().describe('SUNSWAP V2 router contract address.'),
         abi: z
           .array(z.any())
@@ -1070,7 +1051,7 @@ export function registerSunswapTools(registerTool: RegisterToolFn, deps: Sunswap
         readOnlyHint: false,
         destructiveHint: true,
         idempotentHint: false,
-        openWorldHint: false,
+        openWorldHint: true,
       },
     },
     async (input: {
@@ -1087,7 +1068,7 @@ export function registerSunswapTools(registerTool: RegisterToolFn, deps: Sunswap
     }) => {
       try {
         const { network, routerAddress } = validateAllowedV2Router(
-          input.network,
+          resolveSwapNetwork(input.network, kit.network),
           input.routerAddress,
         )
         const to = await resolveAndValidateOptionalRecipient(input.to)
@@ -1132,7 +1113,7 @@ export function registerSunswapTools(registerTool: RegisterToolFn, deps: Sunswap
         network: z
           .string()
           .optional()
-          .describe('TRON network: mainnet, nile, or shasta (default: mainnet)'),
+          .describe('TRON network: mainnet or nile (defaults to the deployment network)'),
         positionManagerAddress: z
           .string()
           .describe('SUNSWAP V3 NonfungiblePositionManager contract address.'),
@@ -1188,7 +1169,7 @@ export function registerSunswapTools(registerTool: RegisterToolFn, deps: Sunswap
         readOnlyHint: false,
         destructiveHint: true,
         idempotentHint: false,
-        openWorldHint: false,
+        openWorldHint: true,
       },
     },
     async (input: {
@@ -1209,7 +1190,7 @@ export function registerSunswapTools(registerTool: RegisterToolFn, deps: Sunswap
     }) => {
       try {
         const { network, positionManagerAddress } = validateAllowedV3PositionManager(
-          input.network,
+          resolveSwapNetwork(input.network, kit.network),
           input.positionManagerAddress,
         )
         const recipient = await resolveAndValidateOptionalRecipient(input.recipient)
@@ -1253,7 +1234,7 @@ export function registerSunswapTools(registerTool: RegisterToolFn, deps: Sunswap
         network: z
           .string()
           .optional()
-          .describe('TRON network: mainnet, nile, or shasta (default: mainnet)'),
+          .describe('TRON network: mainnet or nile (defaults to the deployment network)'),
         positionManagerAddress: z
           .string()
           .describe('SUNSWAP V3 NonfungiblePositionManager contract address.'),
@@ -1306,7 +1287,7 @@ export function registerSunswapTools(registerTool: RegisterToolFn, deps: Sunswap
         readOnlyHint: false,
         destructiveHint: true,
         idempotentHint: false,
-        openWorldHint: false,
+        openWorldHint: true,
       },
     },
     async (input: {
@@ -1327,7 +1308,7 @@ export function registerSunswapTools(registerTool: RegisterToolFn, deps: Sunswap
     }) => {
       try {
         const { network, positionManagerAddress } = validateAllowedV3PositionManager(
-          input.network,
+          resolveSwapNetwork(input.network, kit.network),
           input.positionManagerAddress,
         )
         const result = await kit.increaseLiquidityV3({
@@ -1369,7 +1350,7 @@ export function registerSunswapTools(registerTool: RegisterToolFn, deps: Sunswap
         network: z
           .string()
           .optional()
-          .describe('TRON network: mainnet, nile, or shasta (default: mainnet)'),
+          .describe('TRON network: mainnet or nile (defaults to the deployment network)'),
         positionManagerAddress: z
           .string()
           .describe('SUNSWAP V3 NonfungiblePositionManager contract address.'),
@@ -1402,7 +1383,7 @@ export function registerSunswapTools(registerTool: RegisterToolFn, deps: Sunswap
         readOnlyHint: false,
         destructiveHint: true,
         idempotentHint: false,
-        openWorldHint: false,
+        openWorldHint: true,
       },
     },
     async (input: {
@@ -1420,7 +1401,7 @@ export function registerSunswapTools(registerTool: RegisterToolFn, deps: Sunswap
     }) => {
       try {
         const { network, positionManagerAddress } = validateAllowedV3PositionManager(
-          input.network,
+          resolveSwapNetwork(input.network, kit.network),
           input.positionManagerAddress,
         )
         const result = await kit.decreaseLiquidityV3({
@@ -1510,7 +1491,7 @@ export function registerSunswapTools(registerTool: RegisterToolFn, deps: Sunswap
         readOnlyHint: false,
         destructiveHint: true,
         idempotentHint: false,
-        openWorldHint: false,
+        openWorldHint: true,
       },
     },
     async (input: {
@@ -1596,7 +1577,7 @@ export function registerSunswapTools(registerTool: RegisterToolFn, deps: Sunswap
         readOnlyHint: false,
         destructiveHint: true,
         idempotentHint: false,
-        openWorldHint: false,
+        openWorldHint: true,
       },
     },
     async (input: {
@@ -1671,7 +1652,7 @@ export function registerSunswapTools(registerTool: RegisterToolFn, deps: Sunswap
         readOnlyHint: false,
         destructiveHint: true,
         idempotentHint: false,
-        openWorldHint: false,
+        openWorldHint: true,
       },
     },
     async (input: {
@@ -1740,7 +1721,7 @@ export function registerSunswapTools(registerTool: RegisterToolFn, deps: Sunswap
         readOnlyHint: false,
         destructiveHint: true,
         idempotentHint: false,
-        openWorldHint: false,
+        openWorldHint: true,
       },
     },
     async (input: {

@@ -58,6 +58,21 @@ jest.mock('@sun-protocol/permit2-sdk', () => {
 import { registerSunswapTools } from '../../src/tools/sunswap'
 
 describe('sunswap tool registration', () => {
+  it('marks public chain and public API calls as open-world interactions', () => {
+    const definitions = new Map<string, boolean | undefined>()
+    registerSunswapTools(
+      (name, definition) => {
+        definitions.set(name, definition.annotations?.openWorldHint)
+      },
+      { api: {} as any, kit: {} as any },
+    )
+
+    expect(definitions.get('sunswap_quote_exact_input')).toBe(true)
+    // Remote wallet providers can also perform I/O when resolving an address.
+    expect(definitions.get('sunswap_get_wallet_address')).toBe(true)
+    for (const openWorld of definitions.values()) expect(openWorld).toBe(true)
+  })
+
   it('registers expected tool names without duplicates', () => {
     const names: string[] = []
 

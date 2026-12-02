@@ -4,12 +4,6 @@
  * MCP response shape (including error paths).
  */
 
-jest.mock('tronweb', () => ({
-  TronWeb: function TronWebMock() {
-    return {}
-  },
-}))
-
 jest.mock('@scure/bip39', () => ({
   mnemonicToSeedSync: jest.fn(),
   generateMnemonic: jest.fn(),
@@ -48,6 +42,7 @@ jest.mock('@sun-protocol/permit2-sdk', () => ({
   },
 }))
 
+import { TronWeb, utils } from 'tronweb'
 import { registerSunswapTools, type SunswapToolsDeps } from '../../src/tools/sunswap'
 
 // ---------------------------------------------------------------------------
@@ -80,6 +75,7 @@ function jsonOf(result: any): any {
 
 function mockKit(overrides: Record<string, jest.Mock> = {}) {
   return {
+    network: 'mainnet',
     getBalances: jest
       .fn()
       .mockResolvedValue([{ address: 'TAddr1', type: 'TRX', balance: '100000000' }]),
@@ -129,7 +125,7 @@ function mockApi(overrides: Record<string, jest.Mock> = {}) {
 // Wallet mocks — we need to control the wallet module for some handlers
 // ---------------------------------------------------------------------------
 
-const mockGetWalletAddress = jest.fn().mockResolvedValue('TMockWalletAddress123')
+const mockGetWalletAddress = jest.fn().mockResolvedValue('TNUC9Qb1rRpS5CbWLmNMxXBjyFoydXjWFR')
 
 jest.mock('../../src/wallet', () => ({
   getWalletAddress: (...args: any[]) => mockGetWalletAddress(...args),
@@ -160,7 +156,7 @@ describe('sunswap tool handlers', () => {
       const result = await handlers.sunswap_get_wallet_address({ network: 'nile' })
       const data = jsonOf(result)
 
-      expect(data.address).toBe('TMockWalletAddress123')
+      expect(data.address).toBe('TNUC9Qb1rRpS5CbWLmNMxXBjyFoydXjWFR')
       expect(data.network).toBe('nile')
       expect(mockGetWalletAddress).toHaveBeenCalled()
     })
@@ -258,7 +254,7 @@ describe('sunswap tool handlers', () => {
         ['v2'],
         [2],
         [0],
-        ['1000000', '950000', 'TMockWalletAddress123', 1800000000],
+        ['1000000', '950000', 'TNUC9Qb1rRpS5CbWLmNMxXBjyFoydXjWFR', 1800000000],
       ],
     }
 
@@ -274,6 +270,149 @@ describe('sunswap tool handlers', () => {
       )
     })
 
+    it.each([
+      [
+        'sunswap_swap_exact_input',
+        'swapExactInput',
+        'routerAddress',
+        'TCFNp179Lg46D16zKoumd4Poa2WFFdtqYj',
+      ],
+      [
+        'sunswap_v2_add_liquidity',
+        'addLiquidityV2',
+        'routerAddress',
+        'TNJVzGqKBWkJxJB5XYSqGAwUTV15U24pPq',
+      ],
+      [
+        'sunswap_v3_collect',
+        'collectPositionV3',
+        'positionManagerAddress',
+        'TLSWrv7eC1AZCXkRjpqMZUmvgd99cj7pPF',
+      ],
+    ])(
+      '%s admits either TRON encoding of its official mainnet target',
+      async (tool, method, field, address) => {
+        const hex = TronWeb.address.toHex(address).toUpperCase()
+        for (const target of [address, hex]) {
+          const response = await handlers[tool]({ ...params, [field]: target })
+          expect(response.isError).not.toBe(true)
+          expect(kit[method]).toHaveBeenLastCalledWith(
+            expect.objectContaining({ [field]: address }),
+          )
+        }
+        const invalidChecksum = address.slice(0, -1) + 'A'
+        for (const target of [hex.slice(2), '0x' + hex.slice(2), invalidChecksum, hex + '00']) {
+          expect((await handlers[tool]({ ...params, [field]: target })).isError).toBe(true)
+        }
+        expect((await handlers[tool]({ ...params, network: 'nile', [field]: hex })).isError).toBe(
+          true,
+        )
+        expect(kit[method]).toHaveBeenCalledTimes(2)
+      },
+    )
+
+    it('encodes equivalent Smart Router recipient representations identically with the real tuple encoder', async () => {
+      const owner = 'TNUC9Qb1rRpS5CbWLmNMxXBjyFoydXjWFR'
+      const tronHex = TronWeb.address.toHex(owner)
+      const ethHex = '0x' + tronHex.slice(2)
+      const tupleType = '(uint256,uint256,address,uint256)'
+      const expected = utils.abi.encodeParams(
+        [tupleType],
+        [['1000000', '950000', ethHex, 1800000000]],
+      )
+      for (const to of [owner, tronHex, ethHex]) {
+        for (const tuple of [
+          [1000000, 950000, to, 1800000000],
+          { to, deadline: 1800000000, amountOutMin: 950000, amountIn: 1000000 },
+        ]) {
+          const result = await handlers.sunswap_swap_exact_input({
+            ...params,
+            args: [...params.args.slice(0, 4), tuple],
+          })
+          expect(result.isError).not.toBe(true)
+          const { args } = kit.swapExactInput.mock.lastCall[0]
+          expect(utils.abi.encodeParams([tupleType], [args[4]])).toBe(expected)
+        }
+      }
+    })
+
+    it('encodes V3 tuple addresses and preserves the packed path', async () => {
+      const owner = 'TNUC9Qb1rRpS5CbWLmNMxXBjyFoydXjWFR'
+      const token = 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t'
+      const recipient = '0x' + TronWeb.address.toHex(owner).slice(2)
+      const tokenHex = '0x' + TronWeb.address.toHex(token).slice(2)
+      const path = tokenHex + '000bb8' + recipient.slice(2)
+      const routerAddress = 'TQAvWQpT9H916GckwWDJNhYZvQMkuRL7PN'
+      const common = { recipient: owner, amountIn: 100, amountOutMinimum: 99, deadline: 1200 }
+      const cases = [
+        {
+          fn: 'exactInput',
+          obj: { ...common, path },
+          input: [path, owner, 1200, 100, 99],
+          expected: [path, recipient, 1200, 100, 99],
+          type: '(bytes,address,uint256,uint256,uint256)',
+        },
+        {
+          fn: 'exactInputSingle',
+          obj: { ...common, tokenIn: token, tokenOut: owner, fee: 3000, sqrtPriceLimitX96: 0 },
+          input: [token, owner, 3000, owner, 1200, 100, 99, 0],
+          expected: [tokenHex, recipient, 3000, recipient, 1200, 100, 99, 0],
+          type: '(address,address,uint24,address,uint256,uint256,uint256,uint160)',
+        },
+      ]
+      for (const { fn, obj, input, expected, type } of cases) {
+        for (const tuple of [obj, input]) {
+          const result = await handlers.sunswap_swap_exact_input({
+            routerAddress,
+            functionName: fn,
+            args: [tuple],
+          })
+          expect(result.isError).not.toBe(true)
+          expect(utils.abi.encodeParams([type], kit.swapExactInput.mock.lastCall[0].args)).toBe(
+            utils.abi.encodeParams([type], [expected]),
+          )
+        }
+      }
+      const invalid = await handlers.sunswap_swap_exact_input({
+        routerAddress,
+        functionName: 'exactInputSingle',
+        args: [{ ...cases[1].obj, tokenIn: '0x' + 'aB'.repeat(20) }],
+      })
+      expect(invalid.isError).toBe(true)
+      expect(kit.swapExactInput).toHaveBeenCalledTimes(4)
+    })
+
+    it('uses the kit deployment network on all seven guarded writes and honors explicit overrides', async () => {
+      kit.network = 'nile'
+      const v2 = 'TMn1qrmYUMSTXo9babrJLzepKZoPC7M6Sy'
+      const v3 = 'TPQzqHbCzQfoVdAV6bLwGDos8Lk2UjXz2R'
+      const cases = [
+        [
+          'sunswap_swap_exact_input',
+          'swapExactInput',
+          { ...params, routerAddress: 'TB6xBCixqRPUSKiXb45ky1GhChFJ7qrfFj' },
+        ],
+        ['sunswap_v2_add_liquidity', 'addLiquidityV2', { routerAddress: v2 }],
+        ['sunswap_v2_remove_liquidity', 'removeLiquidityV2', { routerAddress: v2 }],
+        ['sunswap_v3_collect', 'collectPositionV3', { positionManagerAddress: v3 }],
+        ['sunswap_v3_mint_position', 'mintPositionV3', { positionManagerAddress: v3 }],
+        ['sunswap_v3_increase_liquidity', 'increaseLiquidityV3', { positionManagerAddress: v3 }],
+        ['sunswap_v3_decrease_liquidity', 'decreaseLiquidityV3', { positionManagerAddress: v3 }],
+      ] as const
+      for (const [tool, method, input] of cases) {
+        await handlers[tool](input)
+        expect(kit[method]).toHaveBeenCalledWith(expect.objectContaining({ network: 'nile' }))
+        const rejected = await handlers[tool]({ ...input, network: 'mainnet' })
+        expect(rejected.isError).toBe(true)
+        expect(kit[method]).toHaveBeenCalledTimes(1)
+      }
+      expect((await handlers.sunswap_swap_exact_input(params)).isError).toBe(true)
+      expect(
+        (await handlers.sunswap_swap_exact_input({ ...params, network: 'mainnet' })).isError,
+      ).not.toBe(true)
+      expect(kit.swapExactInput.mock.lastCall[0].network).toBe('mainnet')
+    })
+
     it('allows native TRX input when attached value matches amountIn', async () => {
       const result = await handlers.sunswap_swap_exact_input({
         routerAddress: 'TCFNp179Lg46D16zKoumd4Poa2WFFdtqYj',
@@ -285,7 +424,7 @@ describe('sunswap tool handlers', () => {
           {
             amountIn: '5000000',
             amountOutMin: '600000',
-            to: 'TMockWalletAddress123',
+            to: 'TNUC9Qb1rRpS5CbWLmNMxXBjyFoydXjWFR',
             deadline: 1800000000,
           },
         ],
@@ -325,7 +464,7 @@ describe('sunswap tool handlers', () => {
           ['v2'],
           [2],
           [0],
-          ['1000000', '950000', 'TAttackerWalletAddress999', 1800000000],
+          ['1000000', '950000', 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t', 1800000000],
         ],
       })
 
@@ -638,9 +777,12 @@ describe('sunswap tool handlers', () => {
     })
 
     it('forwards optional recipient when matching active wallet', async () => {
-      await handlers.sunswap_v3_collect({ ...params, recipient: 'TMockWalletAddress123' })
+      await handlers.sunswap_v3_collect({
+        ...params,
+        recipient: 'TNUC9Qb1rRpS5CbWLmNMxXBjyFoydXjWFR',
+      })
       expect(kit.collectPositionV3).toHaveBeenCalledWith(
-        expect.objectContaining({ recipient: 'TMockWalletAddress123' }),
+        expect.objectContaining({ recipient: 'TNUC9Qb1rRpS5CbWLmNMxXBjyFoydXjWFR' }),
       )
     })
 

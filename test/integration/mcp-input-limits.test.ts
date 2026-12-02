@@ -112,7 +112,11 @@ describe('MCP HTTP tool access and input limits', () => {
     const tools = (await list.json()) as { result: { tools: { name: string }[] } }
     const names = tools.result.tools.map((tool) => tool.name)
     expect(names).toContain('getPrice')
-    expect(names).toContain('sunswap_quote_exact_input')
+    expect(
+      tools.result.tools.find((tool) => tool.name === 'sunswap_quote_exact_input'),
+    ).toMatchObject({
+      annotations: { openWorldHint: true, readOnlyHint: true },
+    })
     expect(names).not.toContain(name)
 
     const response = await post({
