@@ -18,6 +18,8 @@
 
 OpenAPI 规范和 overlay 的相对路径以最终选中的配置文件所在目录为基准解析。
 
+在单个规范的配置中，`"whitelist": []` 禁用该规范的全部操作，省略该字段则继承全局过滤规则。`targetUrl` 为 `null` 时沿用上一级目标地址，未指定时采用 OpenAPI 声明的服务器。
+
 ### 环境变量
 
 | 变量 | 说明 | 默认值 |
@@ -54,7 +56,7 @@ Cookie credential，也不会返回 `Access-Control-Allow-Credentials`；浏览�
 
 本项目不再在自身文档中逐项说明钱包配置细节。钱包文件格式、本地初始化方式、支持的命令行参数与环境变量，请直接以 `agent-wallet` 文档为准。
 
-如果未配置钱包，服务会以只读模式运行。
+未配置钱包时，服务省略依赖钱包的内置工具。stdio 和带鉴权的 HTTP 仍可注册自定义 OpenAPI 写操作。开启 `MCP_READ_ONLY=true` 后，服务跳过钱包初始化，仅注册自定义规范中的 GET、HEAD 和 OPTIONS 操作。旧版 `local_secure` 钱包的迁移步骤见 [README](../../../README.md#troubleshooting)。
 
 本服务仍支持以下运行时配置：
 

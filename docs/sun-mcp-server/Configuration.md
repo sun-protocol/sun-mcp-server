@@ -19,6 +19,8 @@ Default sample configuration in `config.json`:
 Relative OpenAPI specification and overlay paths are resolved from the directory containing
 the selected configuration file.
 
+In a spec entry, `"whitelist": []` disables all operations from that spec. Omit the field to inherit the global filter. A `null` target URL uses the inherited target or the OpenAPI server URL.
+
 ### Environment Variables
 
 | Variable | Description | Default |
@@ -39,7 +41,7 @@ the selected configuration file.
 | `CUSTOM_HEADERS` | Custom headers as JSON | |
 | `TARGET_API_TIMEOUT_MS` | API request timeout in ms | |
 
-Streamable HTTP enforces Bearer authentication by default (`MCP_AUTH_TOKEN` or `--authToken`) using constant-time token digests, and validates loopback `Host` headers when bound to `127.0.0.1` / `localhost` / `::1` to prevent DNS rebinding. Unauthenticated HTTP startup is permitted only when `MCP_ALLOW_UNAUTHENTICATED_HTTP=true` is explicitly set **and** no wallet, outbound API credentials, or write tools are active. When no wallet is configured or `MCP_READ_ONLY=true` is enabled, write tools are automatically omitted from `tools/list`.
+Streamable HTTP enforces Bearer authentication by default (`MCP_AUTH_TOKEN` or `--authToken`) using constant-time token digests, and validates loopback `Host` headers when bound to `127.0.0.1` / `localhost` / `::1` to prevent DNS rebinding. Unauthenticated HTTP startup is permitted only when `MCP_ALLOW_UNAUTHENTICATED_HTTP=true` is explicitly set **and** no wallet, outbound API credentials, or write tools are active. Without a wallet, wallet-dependent built-in tools are omitted. Custom OpenAPI operations can still include writes in stdio or authenticated HTTP. Set `MCP_READ_ONLY=true` to skip wallet initialization and register only GET, HEAD and OPTIONS operations from custom specs.
 
 HTTP MCP requests are limited to 1 MiB, including chunked bodies, and batches to 100 messages. Tool arguments are limited to 10,000 array elements and object keys in total before schema validation, on both HTTP and stdio. Split larger requests into smaller calls. OpenAPI overlay merges reject `__proto__` keys in either the base document or the overlay.
 
@@ -56,7 +58,7 @@ Wallet configuration is managed through [`agent-wallet`](https://github.com/BofA
 
 This project no longer documents wallet field-by-field configuration in its own docs. Use the `agent-wallet` documentation as the source of truth for wallet file formats, local setup, supported flags, and environment variables.
 
-If no wallet is configured, the server runs in read-only mode.
+For v2 `local_secure` configurations, follow the wallet migration steps in the [README](../../README.md#troubleshooting).
 
 The runtime settings below are still supported by this server:
 
