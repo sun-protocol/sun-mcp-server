@@ -113,7 +113,7 @@
     "dotenv": "^16.4.5",
     "js-yaml": "^4.3.2",
     "jsonpath-plus": "^10.4.0",
-    "minimatch": "^11.0.7",
+    "minimatch": "^11.0.8",
     "node-fetch": "^2.7.0",
     "openapi-types": "^12.1.3",
     "tronweb": "^6.5.2",
@@ -123,6 +123,12 @@
   "overrides": {
     "tronweb": {
       "axios": "$axios"
+    },
+    "ethers": {
+      "ws": "8.23.0"
+    },
+    "viem": {
+      "ws": "8.23.0"
     },
     "@pancakeswap/swap-sdk-core": {
       "bn.js": "^5.2.5"
