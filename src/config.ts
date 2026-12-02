@@ -203,6 +203,17 @@ const parsePatternList = (value: unknown): string[] | null => {
   return null
 }
 
+// An explicit JSON whitelist array can deny every operation; an omitted list inherits.
+function parseWhitelist(value: unknown): string[] | null {
+  return parsePatternList(value) ?? (Array.isArray(value) ? [] : null)
+}
+
+function optionalTargetUrl(value: unknown, field: string): string | undefined {
+  if (value === null || value === undefined) return undefined
+  if (typeof value !== 'string') throw new Error(`Invalid ${field}: expected a string or null`)
+  return value.trim() || undefined
+}
+
 const parseHeaders = (input: unknown): Record<string, string> => {
   if (!input) return {}
   if (typeof input === 'string') {
@@ -322,11 +333,9 @@ const explicitCliOrEnvTargetUrl =
   typeof explicitTargetUrlRaw === 'string' && explicitTargetUrlRaw.trim()
     ? explicitTargetUrlRaw.trim()
     : undefined
-const targetUrl = getValueWithPriority(
-  argv.targetUrl,
-  envValues.targetUrl,
-  jsonConfig.targetUrl,
-  '',
+const targetUrl = optionalTargetUrl(
+  getValueWithPriority(argv.targetUrl, envValues.targetUrl, jsonConfig.targetUrl, undefined),
+  'targetUrl',
 )
 const requestTimeoutMs = getValueWithPriority(
   argv.timeout,
@@ -403,7 +412,7 @@ const disableXMcp = getValueWithPriority(
   false,
 )
 
-const globalWhitelistPatterns = parsePatternList(whitelist)
+const globalWhitelistPatterns = parseWhitelist(whitelist)
 const globalBlacklistPatterns = parsePatternList(blacklist) || []
 
 const validSpecEntries = hasMultiSpecsInJson
@@ -425,14 +434,10 @@ const resolvedSpecConfigs: SpecConfig[] = hasMultiSpecsInJson
         typeof specEntry.timeout === 'number' ? specEntry.timeout : requestTimeoutMs
       const perSpecDisableXMcp =
         typeof specEntry.disableXMcp === 'boolean' ? specEntry.disableXMcp : disableXMcp
-      const perSpecTargetUrl =
-        typeof specEntry.targetUrl === 'string' && specEntry.targetUrl.trim()
-          ? specEntry.targetUrl.trim()
-          : undefined
       const resolvedTargetApiBaseUrl =
         (isBundledConfig || validSpecEntries.length === 1) && explicitCliOrEnvTargetUrl
           ? explicitCliOrEnvTargetUrl
-          : (perSpecTargetUrl ?? (targetUrl.trim() || undefined))
+          : (optionalTargetUrl(specEntry.targetUrl, 'specs[].targetUrl') ?? targetUrl)
 
       return {
         name: typeof specEntry.name === 'string' ? specEntry.name.trim() : undefined,
@@ -443,7 +448,7 @@ const resolvedSpecConfigs: SpecConfig[] = hasMultiSpecsInJson
         customHeaders: { ...customHeaders, ...perSpecHeaders },
         disableXMcp: perSpecDisableXMcp,
         filter: {
-          whitelist: parsePatternList(specEntry.whitelist) ?? globalWhitelistPatterns,
+          whitelist: parseWhitelist(specEntry.whitelist) ?? globalWhitelistPatterns,
           blacklist: parsePatternList(specEntry.blacklist) ?? globalBlacklistPatterns,
         },
         toolPrefix: typeof specEntry.toolPrefix === 'string' ? specEntry.toolPrefix : undefined,
@@ -453,7 +458,7 @@ const resolvedSpecConfigs: SpecConfig[] = hasMultiSpecsInJson
       {
         specPath: resolveSpecPath(specPath, specPathBaseDirectory),
         overlayPaths: resolvePathList(overlays, overlaysBaseDirectory),
-        targetApiBaseUrl: targetUrl.trim() || undefined,
+        targetApiBaseUrl: targetUrl,
         requestTimeoutMs,
         customHeaders,
         disableXMcp,
@@ -486,7 +491,7 @@ export const config = {
   mcpReadOnly,
   transport,
   targetApiBaseUrl: isMultiSpecDeployment
-    ? targetUrl.trim()
+    ? (targetUrl ?? '')
     : resolvedSpecConfigs[0].targetApiBaseUrl || '',
   requestTimeoutMs: isMultiSpecDeployment
     ? requestTimeoutMs

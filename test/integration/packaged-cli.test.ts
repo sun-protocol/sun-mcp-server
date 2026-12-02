@@ -65,6 +65,51 @@ describe('packaged CLI', () => {
     }
   })
 
+  it('preserves explicit empty whitelists and the server URL fallback in legacy and multi-spec configs', () => {
+    const originalArgv = process.argv
+    const originalEnv = { ...process.env }
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sun-mcp-config-'))
+    const file = path.join(dir, 'config.json')
+    const spec = path.join(projectRoot, 'specs/sunio-open-api.json')
+    const document = JSON.parse(fs.readFileSync(spec, 'utf8'))
+    const load = (json: object) => {
+      fs.writeFileSync(file, JSON.stringify(json))
+      let tools: ReturnType<typeof import('../../src/mcpMapper').mapOpenApiToMcpTools> = []
+      jest.isolateModules(() => {
+        const { config } = require('../../src/config') as typeof import('../../src/config')
+        const { mapOpenApiToMcpTools } =
+          require('../../src/mcpMapper') as typeof import('../../src/mcpMapper')
+        tools = config.specConfigs.flatMap((cfg) => mapOpenApiToMcpTools(document, cfg))
+      })
+      return tools
+    }
+    try {
+      process.argv = ['node', 'cli.js', '--config', file]
+      delete process.env.TARGET_API_BASE_URL
+      delete process.env.MCP_WHITELIST_OPERATIONS
+      delete process.env.MCP_BLACKLIST_OPERATIONS
+      expect(load({ spec, targetUrl: null, whitelist: [] })).toHaveLength(0)
+      const tools = load({
+        whitelist: ['getPrice'],
+        targetUrl: null,
+        specs: [
+          { spec, whitelist: [], toolPrefix: 'hidden_' },
+          { spec, targetUrl: null },
+        ],
+      })
+      expect(tools.map((tool) => tool.mcpToolDefinition.name)).toEqual(['getPrice'])
+      expect(tools[0].apiCallDetails.serverUrl).toBe(document.servers[0].url)
+      expect(() => load({ spec, targetUrl: 42 })).toThrow(/Invalid targetUrl/)
+      expect(() => load({ specs: [{ spec, targetUrl: {} }] })).toThrow(
+        /Invalid specs\[\].targetUrl/,
+      )
+    } finally {
+      process.argv = originalArgv
+      process.env = originalEnv
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('lets TARGET_API_BASE_URL override bundled config targetUrl so custom gateway credentials do not go to open.sun.io', () => {
     const originalArgv = process.argv
     const originalEnv = { ...process.env }

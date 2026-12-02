@@ -13,7 +13,6 @@
       "spec": "./specs/sunio-open-api.json",
       "overlays": "",
       "timeout": 10000,
-      "whitelist": "*",
       "headers": { },
       "toolPrefix": "",
       "disableXMcp": false
