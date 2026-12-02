@@ -1,11 +1,13 @@
 import { createReadonlyTronWeb, type Wallet } from '@sun-protocol/sun-kit'
 import {
+  EnvWalletProvider,
   resolveWalletProvider,
   UnsupportedOperationError,
   type Wallet as BaseWallet,
   type Eip712Capable,
 } from '@bankofai/agent-wallet'
 import type { TronWeb } from 'tronweb'
+import { z } from 'zod'
 
 export type { Wallet }
 
@@ -56,14 +58,34 @@ export async function initWallet(network?: string): Promise<void> {
   try {
     const canonicalNetwork = toCanonicalTronCaip2Network(network)
     const provider = resolveWalletProvider({ network: canonicalNetwork })
+    // The SDK selects EnvWalletProvider for both absent and empty file configurations.
+    if (
+      provider.constructor === EnvWalletProvider &&
+      !process.env.AGENT_WALLET_PRIVATE_KEY?.trim() &&
+      !process.env.AGENT_WALLET_MNEMONIC?.trim() &&
+      !process.env.AGENT_WALLET_PASSWORD?.trim()
+    )
+      return
     const activeWallet = await provider.getActiveWallet(canonicalNetwork)
     if (activeWallet === null || activeWallet === undefined) {
       _wallet = null
       return
     }
     _wallet = new AgentWalletAdapter(activeWallet)
-  } catch {
+  } catch (error) {
     _wallet = null
+    // Schema errors omit the rejected discriminator. Never print the error or reread secrets.
+    const unsupportedType =
+      error instanceof z.ZodError &&
+      error.issues.some(
+        ({ path }) => path.length === 3 && path[0] === 'wallets' && path[2] === 'type',
+      )
+    console.error(
+      unsupportedType
+        ? 'Wallet signing tools are unavailable. Unsupported type in wallets_config.json. ' +
+            'For a v2 local_secure wallet, back up the original directory and follow the wallet migration steps in the README.'
+        : 'Wallet signing tools are unavailable. Check the agent-wallet configuration and TRON network.',
+    )
   }
 }
 

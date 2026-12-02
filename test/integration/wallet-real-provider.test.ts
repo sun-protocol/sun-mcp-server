@@ -21,6 +21,7 @@ describe('real @bankofai/agent-wallet v3 provider integration (unmocked)', () =>
   beforeEach(() => {
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sun-mcp-aw-real-'))
     delete process.env.AGENT_WALLET_PRIVATE_KEY
+    delete process.env.AGENT_WALLET_PASSWORD
     delete process.env.AGENT_WALLET_MNEMONIC
     delete process.env.AGENT_WALLET_MNEMONIC_ACCOUNT_INDEX
     delete process.env.TRON_NETWORK
@@ -91,7 +92,67 @@ describe('real @bankofai/agent-wallet v3 provider integration (unmocked)', () =>
   })
 
   it('stays in read-only mode when neither env secret nor wallets_config.json is present', async () => {
-    await initWallet()
-    expect(isWalletConfigured()).toBe(false)
+    const stderr = jest.spyOn(console, 'error').mockImplementation(() => {})
+    stderr.mockClear()
+    try {
+      await initWallet()
+      expect(isWalletConfigured()).toBe(false)
+      expect(stderr).not.toHaveBeenCalled()
+    } finally {
+      stderr.mockRestore()
+    }
   })
+
+  it('reports a v2 local_secure configuration without disclosing secrets or switching signers', async () => {
+    const configPath = path.join(tempDir, 'wallets_config.json')
+    const fixture = JSON.stringify({
+      active_wallet: 'sample',
+      wallets: { sample: { type: 'local_secure', params: { secret_id: 'private-marker' } } },
+    })
+    fs.writeFileSync(configPath, fixture, { mode: 0o600 })
+    process.env.AGENT_WALLET_PASSWORD = 'sample-password'
+    process.env.AGENT_WALLET_PRIVATE_KEY = DUMMY_PRIVATE_KEY
+    const stderr = jest.spyOn(console, 'error').mockImplementation(() => {})
+    stderr.mockClear()
+    try {
+      await initWallet()
+      expect(isWalletConfigured()).toBe(false)
+      const diagnostic = stderr.mock.calls.flat().join(' ')
+      expect(diagnostic).toMatch(/local_secure/)
+      expect(diagnostic).toMatch(/migrat/i)
+      expect(diagnostic).toMatch(/wallet.*tools.*(disabled|unavailable)/i)
+      expect(diagnostic).not.toMatch(/read.only/i)
+      expect(diagnostic).not.toMatch(/private-marker|sample-password/)
+      expect(diagnostic).not.toContain(DUMMY_PRIVATE_KEY)
+      expect(fs.readFileSync(configPath, 'utf8')).toBe(fixture)
+    } finally {
+      stderr.mockRestore()
+    }
+  })
+
+  it.each(['file', 'environment'])(
+    'reports a failed %s wallet without leaking configuration',
+    async (source) => {
+      if (source === 'file') {
+        fs.writeFileSync(path.join(tempDir, 'wallets_config.json'), 'broken-secret-marker', {
+          mode: 0o600,
+        })
+      } else {
+        process.env.AGENT_WALLET_PRIVATE_KEY = DUMMY_PRIVATE_KEY
+        process.env.AGENT_WALLET_MNEMONIC = 'broken-secret-marker'
+      }
+      const stderr = jest.spyOn(console, 'error').mockImplementation(() => {})
+      stderr.mockClear()
+      try {
+        await initWallet()
+        expect(isWalletConfigured()).toBe(false)
+        const diagnostic = stderr.mock.calls.flat().join(' ')
+        expect(diagnostic).toMatch(/wallet.*tools.*(disabled|unavailable)/i)
+        expect(diagnostic).not.toMatch(/local_secure|broken-secret-marker|read.only/i)
+        expect(diagnostic).not.toContain(DUMMY_PRIVATE_KEY)
+      } finally {
+        stderr.mockRestore()
+      }
+    },
+  )
 })
