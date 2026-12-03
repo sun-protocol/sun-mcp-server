@@ -20,6 +20,8 @@ OpenAPI 规范和 overlay 的相对路径以最终选中的配置文件所在目
 
 在单个规范的配置中，`"whitelist": []` 禁用该规范的全部操作，省略该字段则继承全局过滤规则。`targetUrl` 为 `null` 时沿用上一级目标地址，未指定时采用 OpenAPI 声明的服务器。
 
+过滤规则重叠时，拒绝规则优先。替换内置规范会同时清除内置目标地址。配置 `SECURITY_SCHEME_NAME` 时，`API_KEY` 仅作用于该鉴权方案；全局凭据仅发往配置绑定的源站。
+
 ### 环境变量
 
 | 变量 | 说明 | 默认值 |
@@ -42,6 +44,8 @@ OpenAPI 规范和 overlay 的相对路径以最终选中的配置文件所在目
 
 `streamable-http` 默认强制要求 `MCP_AUTH_TOKEN`（或 `--authToken`）并进行常量时间摘要比对；监听本机回环地址（`127.0.0.1` / `localhost` / `::1`）时同时校验 `Host` 头以阻断 DNS Rebinding。仅当显式设置 `MCP_ALLOW_UNAUTHENTICATED_HTTP=true` 且不存在钱包、下游 API 鉴权凭证及任何写工具时才允许无认证启动。未配置钱包或开启 `MCP_READ_ONLY=true` 时，链上写工具会自动从 `tools/list` 中裁剪隐藏。
 
+匿名 HTTP 要求显式指定公开上游。配置自定义 TRON RPC 时必须启用 HTTP 认证。每个实例最多同时处理 64 个 HTTP MCP 请求，满载时返回 503（`/healthz` 存活探针不受影响）。
+
 HTTP MCP 请求体上限为 1 MiB，包括 chunked 请求；每个 batch 最多包含 100 条消息。HTTP 和 stdio 的工具参数在 schema 校验前限制为总计 10,000 个数组元素和对象键，超限请求需拆分为较小的调用。OpenAPI overlay 合并会拒绝基础文档或 overlay 中的 `__proto__` 键。
 
 浏览器预检允许 MCP 协议请求头及 `Authorization`，未知请求头会被拒绝。服务不支持
@@ -62,9 +66,11 @@ Cookie credential，也不会返回 `Access-Control-Allow-Credentials`；浏览�
 
 | 变量 | 说明 |
 |------|------|
-| `TRON_GRID_API_KEY` | 可选 TronGrid API 密钥 |
-| `TRON_RPC_URL` | 覆盖 TRON RPC 节点地址 |
+| `TRON_GRID_API_KEY` | 仅向 TronGrid 官方 HTTPS 端点发送的 API 密钥 |
+| `TRON_RPC_URL` | 覆盖 TRON RPC 节点地址（绑定至部署网络） |
 | `TRON_NETWORK` | SunKit 默认网络（默认: `mainnet`） |
+
+配置自定义 RPC 或 TronGrid 密钥时，带网络参数的工具绑定部署网络（`TRON_NETWORK`）。其他网络的请求在访问节点前即被拒绝。
 
 ## SUNSWAP 合约地址
 

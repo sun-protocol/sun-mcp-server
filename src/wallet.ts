@@ -29,7 +29,7 @@ const SUNKIT_NETWORK_BY_CAIP2: Record<string, string> = {
 export function toSunKitNetworkName(network?: string): string {
   const raw = (network ?? process.env.TRON_NETWORK ?? 'mainnet').trim()
   if (!raw) return 'mainnet'
-  return SUNKIT_NETWORK_BY_CAIP2[raw] ?? raw
+  return SUNKIT_NETWORK_BY_CAIP2[TRON_CAIP2_BY_ALIAS[raw.toLowerCase()] ?? raw] ?? raw
 }
 
 export function toCanonicalTronCaip2Network(network?: string): string {
@@ -47,14 +47,38 @@ export function toCanonicalTronCaip2Network(network?: string): string {
   )
 }
 
-let _wallet: Wallet | null = null
-
-export function resetWallet(): void {
-  _wallet = null
+export interface InitWalletOptions {
+  rpcUrl?: string
+  tronGridApiKey?: string
 }
 
-export async function initWallet(network?: string): Promise<void> {
-  _wallet = null
+const TRONGRID_ENDPOINTS: Record<string, string> = {
+  mainnet: 'https://api.trongrid.io',
+  nile: 'https://nile.trongrid.io',
+  shasta: 'https://api.shasta.trongrid.io',
+}
+
+export function resolveTronRpcOptions(
+  network?: string,
+  options?: InitWalletOptions,
+): InitWalletOptions {
+  const apiKey = (options?.tronGridApiKey ?? process.env.TRON_GRID_API_KEY)?.trim()
+  const customUrl = (options?.rpcUrl ?? process.env.TRON_RPC_URL)?.trim()
+  if (!apiKey) return { rpcUrl: customUrl || undefined }
+  const networkName = SUNKIT_NETWORK_BY_CAIP2[toCanonicalTronCaip2Network(network)]
+  const rpcUrl = customUrl || TRONGRID_ENDPOINTS[networkName]
+  const origin = rpcUrl && URL.parse(rpcUrl)?.origin
+  return {
+    rpcUrl,
+    tronGridApiKey:
+      origin && Object.values(TRONGRID_ENDPOINTS).includes(origin) ? apiKey : undefined,
+  }
+}
+
+export async function initWallet(
+  network?: string,
+  options?: InitWalletOptions,
+): Promise<Wallet | undefined> {
   try {
     const canonicalNetwork = toCanonicalTronCaip2Network(network)
     const provider = resolveWalletProvider({ network: canonicalNetwork })
@@ -65,15 +89,19 @@ export async function initWallet(network?: string): Promise<void> {
       !process.env.AGENT_WALLET_MNEMONIC?.trim() &&
       !process.env.AGENT_WALLET_PASSWORD?.trim()
     )
-      return
+      return undefined
     const activeWallet = await provider.getActiveWallet(canonicalNetwork)
     if (activeWallet === null || activeWallet === undefined) {
-      _wallet = null
-      return
+      return undefined
     }
-    _wallet = new AgentWalletAdapter(activeWallet)
+    const resolvedNetwork =
+      SUNKIT_NETWORK_BY_CAIP2[canonicalNetwork] ?? toSunKitNetworkName(network)
+    return new AgentWalletAdapter(
+      activeWallet,
+      resolvedNetwork,
+      resolveTronRpcOptions(network, options),
+    )
   } catch (error) {
-    _wallet = null
     // Schema errors omit the rejected discriminator. Never print the error or reread secrets.
     const unsupportedType =
       error instanceof z.ZodError &&
@@ -86,49 +114,57 @@ export async function initWallet(network?: string): Promise<void> {
             'For a v2 local_secure wallet, back up the original directory and follow the wallet migration steps in the README.'
         : 'Wallet signing tools are unavailable. Check the agent-wallet configuration and TRON network.',
     )
+    return undefined
   }
-}
-
-export function getWallet(): Wallet {
-  if (!_wallet) {
-    throw new Error(
-      'No wallet configured. Set AGENT_WALLET_PRIVATE_KEY, AGENT_WALLET_MNEMONIC, or configure wallets_config.json for agent-wallet.',
-    )
-  }
-  return _wallet
-}
-
-export function isWalletConfigured(): boolean {
-  return _wallet !== null
-}
-
-export async function getWalletAddress(): Promise<string> {
-  return getWallet().getAddress()
 }
 
 class AgentWalletAdapter implements Wallet {
   readonly type = 'agent-wallet' as const
+  private readonly tronWebCache = new Map<string, Promise<TronWeb>>()
 
-  constructor(private readonly agentWallet: BaseWallet) {}
+  constructor(
+    private readonly agentWallet: BaseWallet,
+    private readonly configuredNetwork: string,
+    private readonly rpcOptions: InitWalletOptions,
+  ) {}
 
   async getAddress(): Promise<string> {
     return await this.agentWallet.getAddress()
   }
 
   async getTronWeb(network = 'mainnet'): Promise<TronWeb> {
-    const tronWeb = await createReadonlyTronWeb(network)
-    const ownerAddress = await this.agentWallet.getAddress()
-    const ownerHex =
-      typeof (tronWeb as any).address?.toHex === 'function'
-        ? (tronWeb as any).address.toHex(ownerAddress)
-        : ownerAddress
-    const ownerBase58 =
-      typeof (tronWeb as any).address?.fromHex === 'function'
-        ? (tronWeb as any).address.fromHex(ownerHex)
-        : ownerAddress
+    const resolvedNetwork = toSunKitNetworkName(network)
+    const { rpcUrl, tronGridApiKey } = this.rpcOptions
+    if (rpcUrl && resolvedNetwork !== this.configuredNetwork) {
+      throw new Error(
+        `Configured TRON RPC is bound to ${this.configuredNetwork}, cannot use network "${resolvedNetwork}"`,
+      )
+    }
 
-    ;(tronWeb as any).defaultAddress = { hex: ownerHex, base58: ownerBase58 }
-    return tronWeb
+    let pending = this.tronWebCache.get(resolvedNetwork)
+    if (!pending) {
+      pending = (async () => {
+        const tronWeb = await createReadonlyTronWeb(resolvedNetwork, rpcUrl, tronGridApiKey)
+        const ownerAddress = await this.agentWallet.getAddress()
+        const ownerHex =
+          typeof (tronWeb as any).address?.toHex === 'function'
+            ? (tronWeb as any).address.toHex(ownerAddress)
+            : ownerAddress
+        const ownerBase58 =
+          typeof (tronWeb as any).address?.fromHex === 'function'
+            ? (tronWeb as any).address.fromHex(ownerHex)
+            : ownerAddress
+
+        ;(tronWeb as any).defaultAddress = { hex: ownerHex, base58: ownerBase58 }
+        return tronWeb
+      })().catch((error) => {
+        this.tronWebCache.delete(resolvedNetwork)
+        throw error
+      })
+      this.tronWebCache.set(resolvedNetwork, pending)
+    }
+
+    return pending
   }
 
   async signAndBroadcast(
@@ -144,8 +180,8 @@ class AgentWalletAdapter implements Wallet {
     unsignedTx: Record<string, unknown>,
     network = 'mainnet',
   ): Promise<string> {
+    const tronWeb = await this.getTronWeb(network)
     const signedTx = await this.signTransaction(unsignedTx)
-    const tronWeb = await createReadonlyTronWeb(network)
     const result = await tronWeb.trx.sendRawTransaction(signedTx as any)
 
     if (result.result) {

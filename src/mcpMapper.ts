@@ -2,12 +2,20 @@ import type { JSONSchema7 } from 'json-schema'
 import type { OpenAPIV3 } from 'openapi-types'
 import { minimatch } from 'minimatch'
 import { z } from 'zod'
-import type { ProcessedOpenAPI, MappedTool, ApiCallDetails, McpToolDefinition } from './types'
-import { config } from './config'
+import type {
+  ProcessedOpenAPI,
+  MappedTool,
+  ApiCallDetails,
+  McpToolDefinition,
+  ApiCredentials,
+} from './types'
+import { config, type ToolFilterConfig } from './config'
+import { hasOutboundApiCredentials } from './utils/httpAuth'
 import { isValidOpenApiPath } from './utils/openApiPath'
 import { openApiSchemaToZod } from './utils/openApiZod'
 
 export interface MapperOptions {
+  credentials?: ApiCredentials
   targetApiBaseUrl?: string
   requestTimeoutMs?: number
   customHeaders?: Record<string, string>
@@ -19,29 +27,19 @@ export interface MapperOptions {
   toolPrefix?: string
 }
 
-function shouldIncludeOperation(
+export function shouldIncludeOperation(
   operationId: string | undefined,
-  path: string,
-  method: string,
-  filter: { whitelist: string[] | null; blacklist: string[] },
+  path: string | undefined,
+  method: string | undefined,
+  filter: ToolFilterConfig,
 ): boolean {
-  const urlPattern = `${method.toUpperCase()}:${path}`
-
-  if (filter.whitelist) {
-    return filter.whitelist.some(
-      (pattern) =>
-        (operationId && minimatch(operationId, pattern)) || minimatch(urlPattern, pattern),
+  const urlPattern = path && method ? `${method.toUpperCase()}:${path}` : undefined
+  const matches = (pattern: string) =>
+    Boolean(
+      (operationId && minimatch(operationId, pattern)) ||
+      (urlPattern && minimatch(urlPattern, pattern)),
     )
-  }
-
-  if (filter.blacklist.length > 0) {
-    return !filter.blacklist.some(
-      (pattern) =>
-        (operationId && minimatch(operationId, pattern)) || minimatch(urlPattern, pattern),
-    )
-  }
-
-  return true
+  return !filter.blacklist.some(matches) && (!filter.whitelist || filter.whitelist.some(matches))
 }
 
 function isReferenceObject(obj: any): obj is OpenAPIV3.ReferenceObject {
@@ -77,6 +75,19 @@ function resolveMcpOverride(
   return undefined
 }
 
+function mergeOperationParameters(
+  pathParams: ReadonlyArray<OpenAPIV3.ParameterObject | OpenAPIV3.ReferenceObject> = [],
+  operationParams: ReadonlyArray<OpenAPIV3.ParameterObject | OpenAPIV3.ReferenceObject> = [],
+): OpenAPIV3.ParameterObject[] {
+  const merged = new Map<string, OpenAPIV3.ParameterObject>()
+  for (const param of [...pathParams, ...operationParams]) {
+    if (!isParameterObject(param) || !param.name) continue
+    const key = `${param.in || 'query'}:${param.name}`
+    merged.set(key, param)
+  }
+  return Array.from(merged.values())
+}
+
 export function mapOpenApiToMcpTools(
   openapi: ProcessedOpenAPI,
   options?: MapperOptions,
@@ -91,12 +102,39 @@ export function mapOpenApiToMcpTools(
     return []
   }
 
+  const hasExplicitHeadersOption = Boolean(options && 'customHeaders' in options)
   const hasExplicitTargetOption = Boolean(options && 'targetApiBaseUrl' in options)
-  let baseServerUrl = hasExplicitTargetOption ? options?.targetApiBaseUrl : config.targetApiBaseUrl
-  if (!baseServerUrl) {
-    baseServerUrl = openapi.servers?.[0]?.url ?? '/'
+  const target =
+    hasExplicitTargetOption || hasExplicitHeadersOption
+      ? options?.targetApiBaseUrl
+      : config.targetApiBaseUrl
+  const baseServerUrl = (target || openapi.servers?.[0]?.url || '/').replace(/\/$/, '')
+  const customHeaders = {
+    ...(hasExplicitHeadersOption ? options?.customHeaders : config.customHeaders),
   }
-  baseServerUrl = (baseServerUrl || '/').replace(/\/$/, '')
+  if (!target && hasOutboundApiCredentials({ customHeaders })) {
+    throw new Error('Configured headers require an explicit targetUrl')
+  }
+  const rawCredentials: ApiCredentials | undefined =
+    options && 'credentials' in options
+      ? options.credentials
+      : {
+          apiKey: config.apiKey,
+          securitySchemeName: config.securitySchemeName,
+          securityCredentials: config.securityCredentials,
+        }
+  const credentials =
+    target &&
+    rawCredentials &&
+    (!rawCredentials.origin || URL.parse(target)?.origin === rawCredentials.origin)
+      ? {
+          apiKey: rawCredentials.apiKey,
+          securitySchemeName: rawCredentials.securitySchemeName,
+          securityCredentials: rawCredentials.securityCredentials
+            ? { ...rawCredentials.securityCredentials }
+            : undefined,
+        }
+      : undefined
 
   const httpMethods = new Set(['get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'trace'])
 
@@ -138,12 +176,11 @@ export function mapOpenApiToMcpTools(
         pathItem.summary ||
         'No description available.'
 
-      const allParameters: OpenAPIV3.ParameterObject[] = [
-        ...(pathItem.parameters || []),
-        ...(operation.parameters || []),
-      ].filter(isParameterObject)
+      const allParameters = mergeOperationParameters(pathItem.parameters, operation.parameters)
 
       const zodInputSchema: Record<string, z.ZodTypeAny> = {}
+      const compiledParamSchemas: Record<string, z.ZodTypeAny> = {}
+      let compiledBodySchema: z.ZodTypeAny | undefined
 
       for (const param of allParameters) {
         if (!param.name || !param.schema || !isSchemaObject(param.schema)) continue
@@ -157,6 +194,7 @@ export function mapOpenApiToMcpTools(
         }
 
         let paramZod = openApiSchemaToZod(param.schema, paramExtensions)
+        compiledParamSchemas[`${location}:${param.name}`] = paramZod
         const description =
           param.description || param.schema.description || `Parameter: ${param.name}`
         paramZod = paramZod.describe(description)
@@ -165,14 +203,12 @@ export function mapOpenApiToMcpTools(
 
       if (isRequestBodyObject(operation.requestBody)) {
         const jsonContent = operation.requestBody.content?.['application/json']?.schema
-        const anyContent = Object.values(operation.requestBody.content || {})[0]?.schema
-        const requestBodySchema = jsonContent || anyContent
-
-        if (isSchemaObject(requestBodySchema)) {
+        if (isSchemaObject(jsonContent)) {
           const contentTypes = Object.keys(operation.requestBody.content || {})
           const bodyMeta: Record<string, unknown> =
             contentTypes.length > 0 ? { 'x-content-types': contentTypes } : {}
-          let bodyZod = openApiSchemaToZod(requestBodySchema, bodyMeta)
+          let bodyZod = openApiSchemaToZod(jsonContent, bodyMeta)
+          compiledBodySchema = bodyZod
           if (operation.requestBody.description) {
             bodyZod = bodyZod.describe(operation.requestBody.description)
           }
@@ -198,18 +234,18 @@ export function mapOpenApiToMcpTools(
         },
       }
 
-      const hasExplicitHeadersOption = Boolean(options && 'customHeaders' in options)
       const apiDetails: ApiCallDetails = {
         method: method.toUpperCase(),
         pathTemplate: path,
         serverUrl: baseServerUrl,
         requestTimeoutMs: options?.requestTimeoutMs ?? config.requestTimeoutMs,
-        customHeaders: hasExplicitHeadersOption
-          ? (options?.customHeaders ?? {})
-          : config.customHeaders,
+        credentials,
+        customHeaders,
         disableXMcp: options?.disableXMcp ?? config.disableXMcp,
         parameters: allParameters,
         requestBody: isRequestBodyObject(operation.requestBody) ? operation.requestBody : undefined,
+        compiledParamSchemas,
+        compiledBodySchema,
         securityRequirements:
           operation.security !== undefined ? operation.security : globalSecurity,
         securitySchemes,

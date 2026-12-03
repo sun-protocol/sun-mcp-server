@@ -1,15 +1,7 @@
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
-import {
-  getWallet,
-  getWalletAddress,
-  initWallet,
-  isWalletConfigured,
-  resetWallet,
-  toCanonicalTronCaip2Network,
-  toSunKitNetworkName,
-} from '../../src/wallet'
+import { initWallet, toCanonicalTronCaip2Network, toSunKitNetworkName } from '../../src/wallet'
 
 const DUMMY_PRIVATE_KEY = '11'.repeat(32)
 const EXPECTED_DUMMY_ADDRESS = 'TCLBgkbfVkJroVBJVqBEsxtPNQEQMTQCLQ'
@@ -26,11 +18,9 @@ describe('real @bankofai/agent-wallet v3 provider integration (unmocked)', () =>
     delete process.env.AGENT_WALLET_MNEMONIC_ACCOUNT_INDEX
     delete process.env.TRON_NETWORK
     process.env.AGENT_WALLET_DIR = tempDir
-    resetWallet()
   })
 
   afterEach(() => {
-    resetWallet()
     process.env = { ...originalEnv }
     fs.rmSync(tempDir, { recursive: true, force: true })
   })
@@ -53,12 +43,11 @@ describe('real @bankofai/agent-wallet v3 provider integration (unmocked)', () =>
   it('initializes real EnvWalletProvider with AGENT_WALLET_PRIVATE_KEY and signs offline', async () => {
     process.env.AGENT_WALLET_PRIVATE_KEY = DUMMY_PRIVATE_KEY
 
-    await initWallet()
+    const wallet = (await initWallet()) as any
 
-    expect(isWalletConfigured()).toBe(true)
-    await expect(getWalletAddress()).resolves.toBe(EXPECTED_DUMMY_ADDRESS)
+    expect(wallet).toBeDefined()
+    await expect(wallet.getAddress()).resolves.toBe(EXPECTED_DUMMY_ADDRESS)
 
-    const wallet = getWallet() as any
     const signedTx = await wallet.signTransaction({ raw_data_hex: '0a020102' })
     expect(signedTx).toMatchObject({
       raw_data_hex: '0a020102',
@@ -85,18 +74,18 @@ describe('real @bankofai/agent-wallet v3 provider integration (unmocked)', () =>
       { mode: 0o600 },
     )
 
-    await initWallet()
+    const wallet = await initWallet()
 
-    expect(isWalletConfigured()).toBe(true)
-    await expect(getWalletAddress()).resolves.toBe(EXPECTED_DUMMY_ADDRESS)
+    expect(wallet).toBeDefined()
+    await expect(wallet!.getAddress()).resolves.toBe(EXPECTED_DUMMY_ADDRESS)
   })
 
   it('stays in read-only mode when neither env secret nor wallets_config.json is present', async () => {
     const stderr = jest.spyOn(console, 'error').mockImplementation(() => {})
     stderr.mockClear()
     try {
-      await initWallet()
-      expect(isWalletConfigured()).toBe(false)
+      const wallet = await initWallet()
+      expect(wallet).toBeUndefined()
       expect(stderr).not.toHaveBeenCalled()
     } finally {
       stderr.mockRestore()
@@ -115,8 +104,8 @@ describe('real @bankofai/agent-wallet v3 provider integration (unmocked)', () =>
     const stderr = jest.spyOn(console, 'error').mockImplementation(() => {})
     stderr.mockClear()
     try {
-      await initWallet()
-      expect(isWalletConfigured()).toBe(false)
+      const wallet = await initWallet()
+      expect(wallet).toBeUndefined()
       const diagnostic = stderr.mock.calls.flat().join(' ')
       expect(diagnostic).toMatch(/local_secure/)
       expect(diagnostic).toMatch(/migrat/i)
@@ -144,8 +133,8 @@ describe('real @bankofai/agent-wallet v3 provider integration (unmocked)', () =>
       const stderr = jest.spyOn(console, 'error').mockImplementation(() => {})
       stderr.mockClear()
       try {
-        await initWallet()
-        expect(isWalletConfigured()).toBe(false)
+        const wallet = await initWallet()
+        expect(wallet).toBeUndefined()
         const diagnostic = stderr.mock.calls.flat().join(' ')
         expect(diagnostic).toMatch(/wallet.*tools.*(disabled|unavailable)/i)
         expect(diagnostic).not.toMatch(/local_secure|broken-secret-marker|read.only/i)

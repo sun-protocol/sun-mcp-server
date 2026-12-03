@@ -43,19 +43,7 @@ jest.mock('@sun-protocol/sun-kit', () => ({
 // ---------------------------------------------------------------------------
 
 import { resolveWalletProvider } from '@bankofai/agent-wallet'
-import {
-  initWallet,
-  getWallet,
-  getWalletAddress,
-  isWalletConfigured,
-  resetWallet,
-} from '../../src/wallet'
-
-// We need to reset the module-level singleton between tests.
-// initWallet() sets a module-scoped `_wallet`; to truly isolate tests we
-// re-import via `jest.isolateModules` where needed, but for most tests
-// calling `initWallet()` with different env vars is sufficient because
-// the singleton is overwritten each time.
+import { initWallet, resolveTronRpcOptions } from '../../src/wallet'
 
 function cleanEnv() {
   delete process.env.AGENT_WALLET_PASSWORD
@@ -79,42 +67,36 @@ beforeEach(() => {
   } as any)
 })
 
-// ===== initWallet / getWallet / isWalletConfigured =====
-
 describe('initWallet', () => {
   it('initialises with agent wallet when AGENT_WALLET_PRIVATE_KEY is set', async () => {
     process.env.AGENT_WALLET_PRIVATE_KEY =
       'abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890'
 
-    await initWallet()
+    const wallet = await initWallet()
 
-    expect(isWalletConfigured()).toBe(true)
-    const wallet = getWallet()
-    expect(wallet.type).toBe('agent-wallet')
+    expect(wallet).toBeDefined()
+    expect(wallet!.type).toBe('agent-wallet')
   })
 
   it('initialises with agent wallet when AGENT_WALLET_PASSWORD is set', async () => {
     process.env.AGENT_WALLET_PASSWORD = 'test-password'
 
-    await initWallet()
+    const wallet = await initWallet()
 
-    expect(isWalletConfigured()).toBe(true)
-    const wallet = getWallet()
-    expect(wallet.type).toBe('agent-wallet')
+    expect(wallet).toBeDefined()
+    expect(wallet!.type).toBe('agent-wallet')
   })
 
-  it('falls back to read-only when wallet provider resolution fails', async () => {
+  it('returns undefined when wallet provider resolution fails', async () => {
     process.env.AGENT_WALLET_PASSWORD = 'test-password'
     mockResolveWalletProvider.mockImplementation(() => {
       throw new Error('provider init failed')
     })
 
-    await initWallet()
-
-    expect(isWalletConfigured()).toBe(false)
+    await expect(initWallet()).resolves.toBeUndefined()
   })
 
-  it('falls back to read-only when getActiveWallet fails', async () => {
+  it('returns undefined when getActiveWallet fails', async () => {
     process.env.AGENT_WALLET_PASSWORD = 'test-password'
     mockResolveWalletProvider.mockReturnValue({
       getActiveWallet: jest.fn(async () => {
@@ -122,34 +104,19 @@ describe('initWallet', () => {
       }),
     } as any)
 
-    await initWallet()
-
-    expect(isWalletConfigured()).toBe(false)
+    await expect(initWallet()).resolves.toBeUndefined()
   })
-})
 
-describe('getWallet', () => {
-  it('throws when no wallet is configured (read-only mode)', async () => {
-    mockResolveWalletProvider.mockImplementation(() => {
-      throw new Error('provider init failed')
-    })
-    await initWallet()
-
-    expect(() => getWallet()).toThrow(/No wallet configured/)
-  })
-})
-
-describe('getWalletAddress', () => {
-  it('returns the address from the active wallet', async () => {
+  it('returns the address from the initialized wallet instance', async () => {
     process.env.AGENT_WALLET_PRIVATE_KEY =
       'abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890'
-    await initWallet()
+    const wallet = await initWallet()
 
-    const address = await getWalletAddress()
-    expect(address).toBe('T_AGENT_ADDR_mock')
+    expect(wallet).toBeDefined()
+    await expect(wallet!.getAddress()).resolves.toBe('T_AGENT_ADDR_mock')
   })
 
-  it('unwraps agent-wallet v3 TronSignedTransactionArtifact and resets cleanly', async () => {
+  it('unwraps agent-wallet v3 TronSignedTransactionArtifact', async () => {
     mockResolveWalletProvider.mockReturnValue({
       getActiveWallet: jest.fn(async () => ({
         getAddress: jest.fn(async () => 'T_V3_ADDR'),
@@ -160,14 +127,76 @@ describe('getWalletAddress', () => {
       })),
     } as any)
 
-    await initWallet()
-    const wallet = getWallet() as any
+    const wallet = (await initWallet()) as any
+    expect(wallet).toBeDefined()
     await expect(wallet.signTransaction({ raw_data_hex: '0a02' })).resolves.toEqual({
       txID: 'v3-tx-id',
       signature: ['abcd'],
     })
+  })
 
-    resetWallet()
-    expect(isWalletConfigured()).toBe(false)
+  it('binds custom RPC to the initialized network, scopes TronGrid key to official origins, and reuses the client', async () => {
+    const { createReadonlyTronWeb } = require('@sun-protocol/sun-kit') as {
+      createReadonlyTronWeb: jest.Mock
+    }
+    const sendRawTransaction = jest.fn().mockResolvedValue({ result: true, txid: 'tx-rpc-1' })
+    createReadonlyTronWeb.mockReset()
+    createReadonlyTronWeb.mockResolvedValue({
+      address: {
+        toHex: () => '411111111111111111111111111111111111111111',
+        fromHex: () => 'T_AGENT_ADDR_mock',
+      },
+      trx: {
+        sendRawTransaction,
+      },
+    })
+
+    process.env.AGENT_WALLET_PRIVATE_KEY =
+      'abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890'
+    process.env.TRON_RPC_URL = 'https://private-tron-rpc.example'
+    process.env.TRON_GRID_API_KEY = 'grid-key-123'
+
+    try {
+      const wallet = (await initWallet('tron:728126428'))!
+      expect(wallet).toBeDefined()
+      const tw1 = await wallet.getTronWeb('tron:728126428')
+      const broadcastRes = await wallet.signAndBroadcast({ raw_data_hex: '0a' }, 'mainnet')
+
+      expect(tw1).toBeDefined()
+      expect(broadcastRes).toEqual({ result: true, txid: 'tx-rpc-1' })
+      expect(createReadonlyTronWeb).toHaveBeenCalledTimes(1)
+      expect(createReadonlyTronWeb).toHaveBeenCalledWith(
+        'mainnet',
+        'https://private-tron-rpc.example',
+        undefined,
+      )
+      const signatures = mockBaseWallet.signTransaction.mock.calls.length
+      await expect(wallet.signAndBroadcast({}, 'nile')).rejects.toThrow(/network|bound/i)
+      expect(mockBaseWallet.signTransaction).toHaveBeenCalledTimes(signatures)
+      expect(sendRawTransaction).toHaveBeenCalledTimes(1)
+    } finally {
+      delete process.env.TRON_RPC_URL
+      delete process.env.TRON_GRID_API_KEY
+    }
+  })
+})
+
+describe('TronGrid credential origin', () => {
+  it('attaches the key only to an official HTTPS origin', () => {
+    const tronGridApiKey = 'test-fixture'
+    expect(resolveTronRpcOptions('mainnet', { tronGridApiKey })).toEqual({
+      rpcUrl: 'https://api.trongrid.io',
+      tronGridApiKey,
+    })
+    expect(
+      resolveTronRpcOptions('nile', { rpcUrl: 'https://nile.trongrid.io', tronGridApiKey })
+        .tronGridApiKey,
+    ).toBe(tronGridApiKey)
+    expect(
+      resolveTronRpcOptions('mainnet', {
+        rpcUrl: 'https://api.trongrid.io.example',
+        tronGridApiKey,
+      }).tronGridApiKey,
+    ).toBeUndefined()
   })
 })

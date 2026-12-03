@@ -27,7 +27,7 @@ import {
   SUNSWAP_V3_NILE_POSITION_MANAGER,
   TRX_ADDRESS,
 } from '@sun-protocol/sun-kit'
-import { getWallet, initWallet, isWalletConfigured } from '../src/wallet'
+import { initWallet } from '../src/wallet'
 
 const NETWORK = process.env.SMOKE_NETWORK || 'nile'
 const TOKEN_0 = process.env.SMOKE_TOKEN_0 || 'TXYZopYRdj2D9XRtbG411XZZ3kM5VkAeBf'
@@ -36,13 +36,13 @@ const V3_TOKEN_ID = process.env.SMOKE_V3_TOKEN_ID || '519'
 const V4_TOKEN_ID = process.env.SMOKE_V4_TOKEN_ID || '59'
 
 async function createConfiguredKit(): Promise<SunKit> {
-  await initWallet(NETWORK)
-  if (!isWalletConfigured()) {
+  const wallet = await initWallet(NETWORK)
+  if (!wallet) {
     throw new Error(
       'No wallet configured. Set AGENT_WALLET_PRIVATE_KEY or AGENT_WALLET_MNEMONIC in .env.',
     )
   }
-  return new SunKit({ wallet: getWallet(), network: NETWORK })
+  return new SunKit({ wallet, network: NETWORK })
 }
 
 async function runOpenApiSmoke(shouldFetch: boolean): Promise<unknown> {

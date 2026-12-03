@@ -15,7 +15,15 @@ export interface McpToolDefinition {
   annotations?: Record<string, any>
 }
 
+export interface ApiCredentials {
+  origin?: string
+  apiKey?: string
+  securitySchemeName?: string
+  securityCredentials?: Readonly<Record<string, string>>
+}
+
 export interface ApiCallDetails {
+  credentials?: ApiCredentials
   method: string
   pathTemplate: string
   serverUrl: string
@@ -24,6 +32,8 @@ export interface ApiCallDetails {
   disableXMcp?: boolean
   parameters: OpenAPIV3.ParameterObject[]
   requestBody?: OpenAPIV3.RequestBodyObject
+  compiledParamSchemas?: Readonly<Record<string, z.ZodTypeAny>>
+  compiledBodySchema?: z.ZodTypeAny
   securityRequirements: OpenAPIV3.SecurityRequirementObject[] | null
   securitySchemes?: Record<string, OpenAPIV3.SecuritySchemeObject>
 }

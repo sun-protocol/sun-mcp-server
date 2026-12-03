@@ -254,6 +254,37 @@ describe('HTTP Fetching Tests (SUN.IO)', () => {
     ).toBe('string')
   })
 
+  it('omits query credentials from startup logs while supporting extensionless YAML specs', async () => {
+    const signed = 'https://user:secret@service.example/openapi?signature=private-query'
+    const yamlSpec = [
+      'openapi: 3.0.3',
+      'info:',
+      '  title: YAML Remote API',
+      '  version: 1.0.0',
+      'servers:',
+      '  - url: https://api.service.example',
+      'paths:',
+      '  /ping:',
+      '    get:',
+      '      operationId: pingService',
+      '      responses:',
+      "        '200':",
+      '          description: ok',
+    ].join('\n')
+    const logged = jest.spyOn(console, 'error').mockImplementation(() => undefined)
+    const fetch = jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(yamlSpec))
+    try {
+      jest.dontMock('../../src/utils/httpClient')
+      const { getProcessedOpenApi } = require('../../src/openapiProcessor')
+      const loaded = await getProcessedOpenApi({ specPath: signed, overlayPaths: [] })
+      expect(loaded.info.title).toBe('YAML Remote API')
+      expect(JSON.stringify(logged.mock.calls)).not.toMatch(/user:secret|private-query/)
+    } finally {
+      fetch.mockRestore()
+      logged.mockRestore()
+    }
+  })
+
   it('releases each redirect request and its unread body before fetching the next hop', async () => {
     const cancelFirstBody = jest.fn(async () => undefined)
     let firstSignal!: AbortSignal
@@ -331,14 +362,15 @@ describe('HTTP Fetching Tests (SUN.IO)', () => {
             body: { cancel: jest.fn(async () => undefined) },
           } as unknown as Response
         }
-        return {
-          status: 200,
-          ok: true,
-          text: () =>
-            new Promise((_resolve, reject) => {
-              options?.signal?.addEventListener('abort', () => reject(new Error('deadline')))
-            }),
-        } as unknown as Response
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              options?.signal?.addEventListener('abort', () =>
+                controller.error(new Error('deadline')),
+              )
+            },
+          }),
+        )
       })
     try {
       jest.dontMock('../../src/utils/httpClient')

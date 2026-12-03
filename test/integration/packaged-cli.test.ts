@@ -197,6 +197,7 @@ describe('packaged CLI', () => {
           },
           {
             name: 'upstream-b',
+            targetUrl: 'https://upstream-b.internal',
             spec: path.join(projectRoot, 'specs/sunio-open-api.json'),
             headers: { Authorization: 'Bearer secret-b' },
           },
@@ -215,7 +216,7 @@ describe('packaged CLI', () => {
 
       expect(loadedConfig.specConfigs).toHaveLength(2)
       expect(loadedConfig.specConfigs[0].targetApiBaseUrl).toBe('https://upstream-a.internal')
-      expect(loadedConfig.specConfigs[1].targetApiBaseUrl).toBeUndefined()
+      expect(loadedConfig.specConfigs[1].targetApiBaseUrl).toBe('https://upstream-b.internal')
       expect(loadedConfig.targetApiBaseUrl).toBe('')
       expect(loadedConfig.customHeaders['X-Upstream-A']).toBeUndefined()
       expect(loadedConfig.specConfigs[1].customHeaders.Authorization).toBe('Bearer secret-b')
@@ -224,6 +225,145 @@ describe('packaged CLI', () => {
       process.argv = originalArgv
       process.env = originalEnv
       fs.rmSync(tempDir, { recursive: true, force: true })
+    }
+  })
+
+  it('lets CLI/ENV --spec, --overlays, --timeout, and --disableXMcp override bundled specs[]', () => {
+    const { loadConfig } = require('../../src/config') as typeof import('../../src/config')
+    const customSpec = path.join(projectRoot, 'specs/custom-api.json')
+    const overlayPath = path.join(projectRoot, 'specs/sunio-overlay.json')
+
+    const withCliOverrides = loadConfig({
+      argv: ['--overlays', overlayPath, '--timeout', '25000', '--disableXMcp'],
+      env: {},
+      cwd: projectRoot,
+      loadDotenv: false,
+      logSummary: false,
+    })
+    expect(withCliOverrides.specConfigs).toHaveLength(1)
+    expect(withCliOverrides.specConfigs[0].overlayPaths).toEqual([overlayPath])
+    expect(withCliOverrides.specConfigs[0].requestTimeoutMs).toBe(25000)
+    expect(withCliOverrides.specConfigs[0].disableXMcp).toBe(true)
+
+    const withSpecOverride = loadConfig({
+      argv: ['--spec', customSpec],
+      env: {},
+      cwd: projectRoot,
+      loadDotenv: false,
+      logSummary: false,
+    })
+    expect(withSpecOverride.targetApiBaseUrl).toBe('')
+    expect(withSpecOverride.specConfigs[0].targetApiBaseUrl).toBeUndefined()
+    expect(withSpecOverride.specPath).toBe(customSpec)
+    expect(withSpecOverride.specConfigs).toHaveLength(1)
+    expect(withSpecOverride.specConfigs[0].specPath).toBe(customSpec)
+  })
+  it('stops on invalid discovered configuration or missing requested files', () => {
+    const { loadConfig } = require('../../src/config') as typeof import('../../src/config')
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'sun-mcp-invalid-'))
+    try {
+      const options = { env: {}, cwd, argv: [], logSummary: false }
+      fs.writeFileSync(path.join(cwd, 'openapi-mcp.json'), '{bad')
+      expect(() => loadConfig(options)).toThrow(/parse configuration/)
+      expect(() => loadConfig({ ...options, argv: ['--config', 'missing.json'] })).toThrow(
+        /access configuration/,
+      )
+      fs.writeFileSync(path.join(cwd, 'openapi-mcp.json'), '{}')
+      expect(() => loadConfig(options)).toThrow(/specification path is required/)
+    } finally {
+      fs.rmSync(cwd, { recursive: true, force: true })
+    }
+  })
+
+  it('validates port, timeout, transport, and string-map configuration values without mutating process.env', () => {
+    const { loadConfig } = require('../../src/config') as typeof import('../../src/config')
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'sun-mcp-validate-'))
+    try {
+      const file = path.join(cwd, 'config.json')
+      fs.writeFileSync(
+        file,
+        JSON.stringify({
+          targetUrl: 'https://approved.example/v1',
+          headers: { 'X-Global-Token': 'fixture' },
+          specs: [{ spec: 'api.json', targetUrl: 'https://other.example' }],
+        }),
+      )
+      const resolved = loadConfig({ argv: ['--config', file], cwd, env: {}, logSummary: false })
+      expect(resolved.specConfigs[0].targetApiBaseUrl).toBe('https://other.example')
+      expect(resolved.specConfigs[0].customHeaders).toEqual({})
+
+      expect(() =>
+        loadConfig({ argv: ['--port', '0'], cwd: projectRoot, env: {}, logSummary: false }),
+      ).toThrow(/Invalid port/)
+      expect(() =>
+        loadConfig({
+          argv: [],
+          cwd: projectRoot,
+          env: { MCP_SERVER_PORT: 'abc' },
+          logSummary: false,
+        }),
+      ).toThrow(/Invalid MCP_SERVER_PORT/)
+      expect(() =>
+        loadConfig({
+          argv: [],
+          cwd: projectRoot,
+          env: { TARGET_API_TIMEOUT_MS: 'abc' },
+          logSummary: false,
+        }),
+      ).toThrow(/Invalid TARGET_API_TIMEOUT_MS/)
+      expect(() =>
+        loadConfig({
+          argv: [],
+          cwd: projectRoot,
+          env: { MCP_TRANSPORT: 'sse' },
+          logSummary: false,
+        }),
+      ).toThrow(/Invalid MCP_TRANSPORT/)
+
+      fs.writeFileSync(
+        file,
+        JSON.stringify({ spec: 'api.json', securityCredentials: { scheme: 42 } }),
+      )
+      expect(() =>
+        loadConfig({ argv: ['--config', file], cwd, env: {}, logSummary: false }),
+      ).toThrow(/securityCredentials/)
+
+      const runtimeIsolated = loadConfig({
+        argv: [],
+        cwd: projectRoot,
+        env: {
+          TRON_NETWORK: 'nile',
+          TRON_RPC_URL: 'https://nile.trongrid.io',
+          TRON_GRID_API_KEY: 'grid-key',
+          MCP_SHUTDOWN_TIMEOUT_MS: '8000',
+          FETCH_TIMEOUT_MS: '12000',
+          FETCH_MAX_BYTES: '1048576',
+        },
+        loadDotenv: false,
+        logSummary: false,
+      })
+      expect(runtimeIsolated).toMatchObject({
+        tronNetwork: 'nile',
+        tronRpcUrl: 'https://nile.trongrid.io',
+        tronGridApiKey: 'grid-key',
+        shutdownTimeoutMs: 8000,
+        fetchTimeoutMs: 12000,
+        fetchMaxBytes: 1048576,
+      })
+    } finally {
+      fs.rmSync(cwd, { recursive: true, force: true })
+    }
+  })
+
+  it('redacts URL userinfo and query tokens from configuration logs', () => {
+    const { loadConfig } = require('../../src/config') as typeof import('../../src/config')
+    const resource = 'https://viewer:fixture@docs.example/public/spec.json?token=fixture'
+    const logger = jest.spyOn(console, 'error')
+    try {
+      loadConfig({ argv: ['--spec', resource, '--overlays', resource], cwd: projectRoot, env: {} })
+      expect(JSON.stringify(logger.mock.calls)).not.toMatch(/viewer:fixture|token=fixture/)
+    } finally {
+      logger.mockClear()
     }
   })
 })

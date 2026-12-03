@@ -1,5 +1,5 @@
-import type { ApiCallDetails, ApiClientResponse } from './types'
-import { config } from './config'
+import type { ApiCallDetails, ApiClientResponse, ApiCredentials } from './types'
+import { readBoundedResponseText } from './utils/httpClient'
 import type { OpenAPIV3 } from 'openapi-types'
 import { safeErrorCode, safeUrlForLogging } from './utils/logging'
 import { isValidOpenApiPath, isValidPathParameter } from './utils/openApiPath'
@@ -10,33 +10,41 @@ interface OutboundRequestState {
   queryParams: Record<string, unknown>
 }
 
-async function applySecurity(
+function applySecurity(
   requestState: OutboundRequestState,
   securityRequirements: OpenAPIV3.SecurityRequirementObject[] | null,
   securitySchemes: Record<string, OpenAPIV3.SecuritySchemeObject> | undefined,
-): Promise<boolean> {
+  credentials?: ApiCredentials,
+): boolean {
   if (!securityRequirements || securityRequirements.length === 0) {
     return true
   }
 
-  if (!securitySchemes) {
-    console.error('Security requirements defined but no security schemes available')
-    return false
-  }
-
   for (const requirement of securityRequirements) {
+    const headers = { ...requestState.headers }
+    const queryParams = { ...requestState.queryParams }
     const schemeNames = Object.keys(requirement)
     let allSchemesSatisfied = true
 
     for (const schemeName of schemeNames) {
-      const scheme = securitySchemes[schemeName]
+      const scheme =
+        securitySchemes && Object.prototype.hasOwnProperty.call(securitySchemes, schemeName)
+          ? securitySchemes[schemeName]
+          : undefined
       if (!scheme) {
         allSchemesSatisfied = false
         break
       }
 
-      const credential = config.securityCredentials?.[schemeName] || config.apiKey
-      if (!credential) {
+      const named = credentials?.securityCredentials
+      const configuredScheme = credentials?.securitySchemeName?.trim()
+      const apiKeyFallback =
+        configuredScheme && configuredScheme === schemeName ? credentials?.apiKey : undefined
+      const credential =
+        named && Object.prototype.hasOwnProperty.call(named, schemeName)
+          ? named[schemeName]
+          : apiKeyFallback
+      if (typeof credential !== 'string' || !credential.trim()) {
         allSchemesSatisfied = false
         break
       }
@@ -44,14 +52,16 @@ async function applySecurity(
       switch (scheme.type) {
         case 'apiKey':
           if (scheme.in === 'header') {
-            requestState.headers[scheme.name] = credential
+            headers[scheme.name] = credential
           } else if (scheme.in === 'query') {
-            requestState.queryParams[scheme.name] = credential
+            queryParams[scheme.name] = credential
           } else if (scheme.in === 'cookie') {
             const cookieValue = `${scheme.name}=${credential}`
-            requestState.headers['Cookie'] = requestState.headers['Cookie']
-              ? `${requestState.headers['Cookie']}; ${cookieValue}`
+            headers['Cookie'] = headers['Cookie']
+              ? `${headers['Cookie']}; ${cookieValue}`
               : cookieValue
+          } else {
+            allSchemesSatisfied = false
           }
           break
 
@@ -60,9 +70,9 @@ async function applySecurity(
             const encoded = credential.includes(':')
               ? Buffer.from(credential).toString('base64')
               : Buffer.from(`${credential}:`).toString('base64')
-            requestState.headers['Authorization'] = `Basic ${encoded}`
+            headers['Authorization'] = `Basic ${encoded}`
           } else if (scheme.scheme?.toLowerCase() === 'bearer') {
-            requestState.headers['Authorization'] = `Bearer ${credential}`
+            headers['Authorization'] = `Bearer ${credential}`
           } else {
             allSchemesSatisfied = false
           }
@@ -70,7 +80,7 @@ async function applySecurity(
 
         case 'oauth2':
         case 'openIdConnect':
-          requestState.headers['Authorization'] = `Bearer ${credential}`
+          headers['Authorization'] = `Bearer ${credential}`
           break
 
         default:
@@ -81,11 +91,12 @@ async function applySecurity(
     }
 
     if (allSchemesSatisfied) {
+      requestState.headers = headers
+      requestState.queryParams = queryParams
       return true
     }
   }
 
-  console.error('Could not satisfy any security requirements. API call may fail.')
   return false
 }
 
@@ -128,6 +139,8 @@ export async function executeApiCall(
     disableXMcp,
     parameters,
     requestBody,
+    compiledParamSchemas,
+    compiledBodySchema,
     securityRequirements,
     securitySchemes,
   } = details
@@ -184,8 +197,14 @@ export async function executeApiCall(
     const paramValue = normalizedInput[paramName]
 
     if (paramValue !== undefined) {
-      if (paramDef.schema && !('$ref' in paramDef.schema)) {
-        const parsed = openApiSchemaToZod(paramDef.schema).safeParse(paramValue)
+      const location = paramDef.in || 'query'
+      const validator =
+        compiledParamSchemas?.[`${location}:${paramName}`] ??
+        (paramDef.schema && !('$ref' in paramDef.schema)
+          ? openApiSchemaToZod(paramDef.schema)
+          : undefined)
+      if (validator) {
+        const parsed = validator.safeParse(paramValue)
         if (!parsed.success) {
           const issue = parsed.error.issues[0]?.message || 'invalid value'
           return {
@@ -196,7 +215,7 @@ export async function executeApiCall(
         }
       }
 
-      switch (paramDef.in) {
+      switch (location) {
         case 'path': {
           const rawSegment = String(paramValue)
           if (!isValidPathParameter(rawSegment)) {
@@ -206,9 +225,9 @@ export async function executeApiCall(
               error: `Invalid path parameter value for: ${paramName}`,
             }
           }
-          substitutedPath = substitutedPath.replace(`{${paramName}}`, () =>
-            encodeURIComponent(rawSegment),
-          )
+          substitutedPath = substitutedPath
+            .split(`{${paramName}}`)
+            .join(encodeURIComponent(rawSegment))
           break
         }
         case 'query':
@@ -226,9 +245,19 @@ export async function executeApiCall(
           headers[paramName] = headerValue
           break
         }
-        case 'cookie':
-          console.error(`Cookie parameter '${paramName}' handling not implemented.`)
+        case 'cookie': {
+          const cookieVal = String(paramValue)
+          if (/[\r\n;]/.test(cookieVal)) {
+            return {
+              success: false,
+              statusCode: 400,
+              error: `Invalid cookie value for parameter: ${paramName}`,
+            }
+          }
+          const cookiePair = `${paramName}=${cookieVal}`
+          headers['Cookie'] = headers['Cookie'] ? `${headers['Cookie']}; ${cookiePair}` : cookiePair
           break
+        }
       }
     } else if (paramDef.required) {
       return { success: false, statusCode: 400, error: `Missing required parameter: ${paramName}` }
@@ -237,8 +266,11 @@ export async function executeApiCall(
 
   if (requestBody && normalizedInput.requestBody !== undefined) {
     const jsonSchema = requestBody.content?.['application/json']?.schema
-    if (jsonSchema && !('$ref' in jsonSchema)) {
-      const parsedBody = openApiSchemaToZod(jsonSchema).safeParse(normalizedInput.requestBody)
+    const bodyValidator =
+      compiledBodySchema ??
+      (jsonSchema && !('$ref' in jsonSchema) ? openApiSchemaToZod(jsonSchema) : undefined)
+    if (bodyValidator) {
+      const parsedBody = bodyValidator.safeParse(normalizedInput.requestBody)
       if (!parsedBody.success) {
         const issue = parsedBody.error.issues[0]?.message || 'invalid request body'
         return {
@@ -293,11 +325,10 @@ export async function executeApiCall(
   const effectiveHeaders: Record<string, string> = {
     Accept: 'application/json',
     ...headers,
-    ...(customHeaders ?? config.customHeaders),
+    ...customHeaders,
   }
 
-  const shouldDisableXMcp = disableXMcp ?? config.disableXMcp
-  if (!shouldDisableXMcp) {
+  if (!disableXMcp) {
     effectiveHeaders['X-MCP'] = '1'
   }
 
@@ -307,7 +338,14 @@ export async function executeApiCall(
   }
 
   try {
-    const securityApplied = await applySecurity(requestState, securityRequirements, securitySchemes)
+    const securityApplied = applySecurity(
+      requestState,
+      securityRequirements,
+      securitySchemes,
+      !details.credentials?.origin || details.credentials.origin === finalUrl.origin
+        ? details.credentials
+        : undefined,
+    )
     if (!securityApplied && securityRequirements && securityRequirements.length > 0) {
       return {
         success: false,
@@ -343,11 +381,11 @@ export async function executeApiCall(
     requestUrl.password = ''
   }
 
-  const timeoutMs = requestTimeoutMs ?? config.requestTimeoutMs
+  const timeoutMs = requestTimeoutMs ?? 30_000
 
   console.error('Making HTTP request:', {
     method: method.toUpperCase(),
-    origin: safeUrlForLogging(finalUrl.toString()),
+    origin: safeUrlForLogging(finalUrl.origin),
     pathTemplate,
     queryParameterNames: Object.keys(requestState.queryParams),
     headerNames: Object.keys(requestState.headers),
@@ -363,7 +401,7 @@ export async function executeApiCall(
       signal: AbortSignal.timeout(timeoutMs),
     })
 
-    const rawText = await response.text()
+    const rawText = await readBoundedResponseText(response, 4 * 1024 * 1024)
     const data = parseResponseData(rawText, response.headers.get('content-type'))
 
     if (response.status >= 200 && response.status < 300) {

@@ -73,6 +73,7 @@ describe('server startup in read-only mode', () => {
     }))
 
     jest.doMock('../../src/mcpMapper', () => ({
+      ...jest.requireActual('../../src/mcpMapper'),
       mapOpenApiToMcpTools: jest.fn(() => []),
     }))
 
@@ -218,6 +219,7 @@ describe('server startup in read-only mode', () => {
     }))
 
     jest.doMock('../../src/mcpMapper', () => ({
+      ...jest.requireActual('../../src/mcpMapper'),
       mapOpenApiToMcpTools: jest.fn(() => []),
     }))
 
@@ -469,6 +471,44 @@ describe('server startup in read-only mode', () => {
     await Promise.resolve()
     expect(runningServer.getInFlightRequestCount()).toBe(2)
 
+    const heldRequests = Array.from({ length: 62 }, () =>
+      requestHandler!(
+        {
+          method: 'POST',
+          url: '/',
+          headers: {
+            host: '127.0.0.1:18080',
+            authorization: 'Bearer test-token',
+            'x-request-kind': 'read',
+          },
+        },
+        createResponse(),
+      ),
+    )
+    const busyResponse = createResponse()
+    const allocations = McpServer.mock.calls.length
+    await requestHandler!(
+      {
+        method: 'POST',
+        url: '/',
+        headers: { host: '127.0.0.1:18080', authorization: 'Bearer test-token' },
+      },
+      busyResponse,
+    )
+    expect(busyResponse.writeHead).toHaveBeenCalledWith(503, expect.any(Object))
+    expect(McpServer).toHaveBeenCalledTimes(allocations)
+
+    const healthUnderLoad = createResponse()
+    await requestHandler!(
+      {
+        method: 'GET',
+        url: '/healthz',
+        headers: { host: '127.0.0.1:18080' },
+      },
+      healthUnderLoad,
+    )
+    expect(healthUnderLoad.writeHead).toHaveBeenCalledWith(200, expect.any(Object))
+
     const shutdown = runningServer.close()
     await Promise.resolve()
     expect(httpServer.close).toHaveBeenCalledTimes(1)
@@ -484,14 +524,14 @@ describe('server startup in read-only mode', () => {
     })
 
     releaseReadRequest()
-    await readRequest
+    await Promise.all([readRequest, ...heldRequests])
     expect(runningServer.getInFlightRequestCount()).toBe(1)
     releaseWriteRequest()
 
     await Promise.all([writeRequest, shutdown])
     expect(runningServer.getInFlightRequestCount()).toBe(0)
-    expect(handleRequest).toHaveBeenCalledTimes(5)
-    expect(close).toHaveBeenCalledTimes(5)
+    expect(handleRequest).toHaveBeenCalledTimes(67)
+    expect(close).toHaveBeenCalledTimes(67)
   })
 
   it('enforces HTTP authentication startup gate and blocks unauthenticated wallet or API-credential exposure', async () => {
@@ -584,6 +624,7 @@ describe('server startup in read-only mode', () => {
       })),
     }))
     jest.doMock('../../src/mcpMapper', () => ({
+      ...jest.requireActual('../../src/mcpMapper'),
       mapOpenApiToMcpTools: jest.fn(() => mappedOpenApiTools),
     }))
 
@@ -614,6 +655,13 @@ describe('server startup in read-only mode', () => {
       delete process.env.TRON_GRID_API_KEY
     }
 
+    process.env.TRON_RPC_URL = 'https://private-rpc.example'
+    try {
+      await expect(startServer()).rejects.toThrow(/outbound API credentials/i)
+    } finally {
+      delete process.env.TRON_RPC_URL
+    }
+
     // Custom gateway identity belongs to an authenticated deployment, even on GET.
     for (const source of [mutableConfig, mutableConfig.specConfigs[0]]) {
       source.customHeaders = { 'X-Gateway-Identity': 'fixture' }
@@ -633,9 +681,11 @@ describe('server startup in read-only mode', () => {
     }
     const mapTarget = (targetApiBaseUrl?: string) =>
       mapOpenApiToMcpTools(spec, { targetApiBaseUrl, filter: { whitelist: null, blacklist: [] } })
-    const publicTools = mapTarget('https://public.example')
+    const publicTools = mapTarget('https://example.com')
     for (const privateTools of [
       mapTarget(),
+      mapTarget('https://public.example'),
+      mapTarget('http://127.0.0.1'),
       mapTarget('https://private.example/base?token=fixture'),
     ]) {
       mappedOpenApiTools = [...publicTools, ...privateTools]
@@ -648,6 +698,8 @@ describe('server startup in read-only mode', () => {
       mutableConfig.transport = 'streamable-http'
     }
     mappedOpenApiTools = [...publicTools, ...mapTarget('/')]
+    await expect(startServer()).rejects.toThrow(/public upstream URLs/i)
+    mappedOpenApiTools = publicTools
     await (await startServer()).close()
     mappedOpenApiTools = []
 
@@ -724,5 +776,25 @@ describe('server startup in read-only mode', () => {
     expect(registeredInStdio).toContain('sunswap_swap')
     expect(registeredInStdio).not.toContain('sunswap_swap_exact_input')
     await stdioServer.close()
+
+    toolSpy.mockClear()
+    process.env.TRON_GRID_API_KEY = 'test-fixture'
+    try {
+      const rpcServer = await startServer()
+      try {
+        const call = toolSpy.mock.calls.find(([name]) => name === 'sunswap_get_balances')
+        expect(call).toBeDefined()
+        await expect(call![call!.length - 1]({ network: 'nile', tokens: [] })).resolves.toEqual({
+          content: [
+            { type: 'text', text: expect.stringMatching(/Configured RPC is bound to mainnet/) },
+          ],
+          isError: true,
+        })
+      } finally {
+        await rpcServer.close()
+      }
+    } finally {
+      delete process.env.TRON_GRID_API_KEY
+    }
   })
 })

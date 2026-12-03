@@ -82,7 +82,7 @@ describe('MCP Mapper Integration Tests (SUN.IO)', () => {
     const filteredTools = mapOpenApiToMcpTools(openApiSpec, {
       targetApiBaseUrl: testConfig.baseUrl,
       filter: {
-        whitelist: null,
+        whitelist: ['get*'],
         blacklist: ['getPrice', 'getPools'],
       },
     })
@@ -144,15 +144,22 @@ describe('MCP Mapper Integration Tests (SUN.IO)', () => {
 
       const mappedSecond = mapOpenApiToMcpTools(secondSpec, {
         targetApiBaseUrl: undefined,
-        customHeaders: { Authorization: 'Bearer second-upstream-secret' },
+        customHeaders: {},
+        credentials: {
+          origin: 'https://upstream-second.internal',
+          apiKey: 'fixture',
+          securitySchemeName: 'scheme',
+        },
         filter: { whitelist: null, blacklist: [] },
       })
 
       expect(mappedSecond).toHaveLength(1)
       expect(mappedSecond[0].apiCallDetails.serverUrl).toBe('https://upstream-second.internal/api')
-      expect(mappedSecond[0].apiCallDetails.customHeaders).toEqual({
-        Authorization: 'Bearer second-upstream-secret',
-      })
+      expect(mappedSecond[0].apiCallDetails.customHeaders).toEqual({})
+      expect(mappedSecond[0].apiCallDetails.credentials).toBeUndefined()
+      expect(() =>
+        mapOpenApiToMcpTools(secondSpec, { customHeaders: { Authorization: 'fixture' } }),
+      ).toThrow(/target/i)
       expect(mappedSecond[0].apiCallDetails.requestBody).toBeDefined()
     } finally {
       ;(config as any).targetApiBaseUrl = originalGlobalTarget

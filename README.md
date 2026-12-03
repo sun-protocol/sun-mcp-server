@@ -127,7 +127,7 @@ Wallets are managed through [`agent-wallet`](https://github.com/BofAI/agent-wall
 #### Network Configuration
 
 - `TRON_NETWORK` — optional network override, defaults to `mainnet`
-- `TRON_GRID_API_KEY` — optional TronGrid API key for higher-rate mainnet access
+- `TRON_GRID_API_KEY` — optional API key for the official TronGrid endpoint of the selected network
 - `TRON_RPC_URL` — optional custom TRON RPC endpoint
 
 Example:
@@ -135,7 +135,7 @@ Example:
 ```bash
 export TRON_NETWORK=mainnet
 export TRON_GRID_API_KEY="<YOUR_TRONGRID_API_KEY_HERE>"
-export TRON_RPC_URL=https://your-tron-rpc.example
+export TRON_RPC_URL=https://api.trongrid.io
 ```
 
 **stdio** — the MCP client spawns and manages the server process automatically. No manual server management needed.
@@ -382,7 +382,7 @@ Both tools are read-only and do not require a wallet.
 
 Key tools:
 
-- `sunswap_swap` — higher-level swap that handles route computation and execution in one call
+- `sunswap_swap` — automatic routing. In SunKit 1.2.0 the Universal Router branch uses the output asset from the quote without verifying it against the requested token. A faulty quote can result in a different asset. Use `sunswap_swap_exact_input` when a fixed route is required.
 - `sunswap_swap_exact_input` — execute an exact-input swap via the smart router
 
 Swap tools can operate in:
@@ -461,7 +461,7 @@ For a v2 `local_secure` wallet, back up the entire original wallet directory and
 Use `--whitelist` / `--blacklist` (or the `MCP_WHITELIST_OPERATIONS` / `MCP_BLACKLIST_OPERATIONS` environment variables) to limit which OpenAPI tools are exposed. For example, `--whitelist "getPools,getTokenPrice,GET:/apiv2/tokens/*"` keeps only the tools you need.
 
 **API requests time out or return empty results**
-Check `TRON_RPC_URL` and `TRON_GRID_API_KEY`. The default public TronGrid endpoint has rate limits. For production use, supply your own API key or a dedicated RPC endpoint.
+Check `TRON_RPC_URL` and `TRON_GRID_API_KEY`. Public RPC endpoints have rate limits. For production use, supply your own API key or a dedicated RPC endpoint.
 
 **Connection refused on Streamable HTTP**
 Verify `MCP_SERVER_HOST`, `MCP_SERVER_PORT`, and `MCP_SERVER_PATH` match what your client is connecting to. If the server binds to `127.0.0.1`, it will not be reachable from other machines — use `0.0.0.0` for external access.

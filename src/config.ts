@@ -11,7 +11,7 @@ import {
   parseOptionalBooleanEnv,
   selectScopedConfigValue,
 } from './utils/configValues'
-import { parseAuthTokens } from './utils/httpAuth'
+import { hasOutboundApiCredentials, parseAuthTokens } from './utils/httpAuth'
 import { normalizeMcpPath } from './utils/mcpPath'
 
 export type TransportMode = 'stdio' | 'streamable-http'
@@ -27,6 +27,9 @@ export interface SpecConfig {
   overlayPaths: string[]
   targetApiBaseUrl?: string
   requestTimeoutMs: number
+  fetchTimeoutMs?: number
+  fetchMaxBytes?: number
+  allowPrivateUrls?: boolean
   customHeaders: Record<string, string>
   disableXMcp: boolean
   filter: ToolFilterConfig
@@ -47,6 +50,13 @@ export interface AppConfig {
   transport: TransportMode
   targetApiBaseUrl: string
   requestTimeoutMs: number
+  fetchTimeoutMs: number
+  fetchMaxBytes: number
+  allowPrivateUrls: boolean
+  shutdownTimeoutMs: number
+  tronNetwork: string
+  tronRpcUrl?: string
+  tronGridApiKey?: string
   apiKey: string
   securitySchemeName: string
   securityCredentials: Record<string, string>
@@ -84,65 +94,82 @@ function parseWhitelist(value: unknown): string[] | null {
   return parsePatternList(value) ?? (Array.isArray(value) ? [] : null)
 }
 
+const VALID_TRANSPORTS = new Set<TransportMode>(['stdio', 'streamable-http'])
+
+function parsePositiveInteger(value: unknown, field: string, max?: number): number | undefined {
+  if (value === undefined) return undefined
+  const parsed =
+    typeof value === 'number'
+      ? value
+      : typeof value === 'string' && /^\d+$/.test(value.trim())
+        ? Number(value.trim())
+        : Number.NaN
+  if (!Number.isSafeInteger(parsed) || parsed < 1 || (max !== undefined && parsed > max)) {
+    const rangeHint = max !== undefined ? `an integer between 1 and ${max}` : 'a positive integer'
+    throw new Error(`Invalid ${field}: expected ${rangeHint}`)
+  }
+  return parsed
+}
+
+function parseTransportMode(value: unknown, field: string): TransportMode | undefined {
+  if (value === undefined) return undefined
+  if (typeof value === 'string' && VALID_TRANSPORTS.has(value as TransportMode)) {
+    return value as TransportMode
+  }
+  throw new Error(`Invalid ${field}: expected "stdio" or "streamable-http"`)
+}
+
 function optionalTargetUrl(value: unknown, field: string): string | undefined {
   if (value === null || value === undefined) return undefined
   if (typeof value !== 'string') throw new Error(`Invalid ${field}: expected a string or null`)
-  return value.trim() || undefined
+  const trimmed = value.trim()
+  if (!trimmed) return undefined
+  const destination = URL.parse(trimmed)
+  if (!destination || !['https:', 'http:'].includes(destination.protocol)) {
+    throw new Error(`Invalid ${field}: expected an absolute HTTP(S) URL`)
+  }
+  return trimmed
 }
 
-const parseHeaders = (input: unknown): Record<string, string> => {
-  if (!input) return {}
+function parseStringMap(input: unknown, field: string): Record<string, string> {
+  if (input === undefined) return {}
+  let value = input
   if (typeof input === 'string') {
     try {
-      const parsed = JSON.parse(input)
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        return Object.fromEntries(Object.entries(parsed).map(([k, v]) => [k, String(v)]))
-      }
-    } catch (error) {
-      console.error('Failed to parse headers JSON:', error)
+      value = JSON.parse(input)
+    } catch {
+      throw new Error(`Invalid ${field}: expected a JSON object with string values`)
     }
-    return {}
   }
-
-  if (typeof input === 'object' && !Array.isArray(input)) {
-    return Object.fromEntries(
-      Object.entries(input as Record<string, unknown>).map(([k, v]) => [k, String(v)]),
-    )
+  if (
+    !value ||
+    typeof value !== 'object' ||
+    Array.isArray(value) ||
+    Object.values(value).some((item) => typeof item !== 'string')
+  ) {
+    throw new Error(`Invalid ${field}: expected an object with string values`)
   }
-
-  return {}
+  return Object.fromEntries(Object.entries(value))
 }
 
-function parseSecurityCredentials(input: unknown, sourceLabel: string): Record<string, string> {
-  if (!input) return {}
-  if (typeof input === 'string') {
-    try {
-      const parsed = JSON.parse(input)
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        return parsed as Record<string, string>
-      }
-    } catch (e) {
-      console.error(`Failed to parse security credentials JSON from ${sourceLabel}:`, e)
-    }
-    return {}
-  }
-  if (typeof input === 'object' && !Array.isArray(input)) {
-    return input as Record<string, string>
-  }
-  return {}
-}
-
-function loadJsonConfig(configPath: string): Record<string, any> {
+function loadJsonConfig(configPath: string, optional = false): Record<string, any> | undefined {
   try {
-    if (fs.existsSync(configPath)) {
-      const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8'))
-      console.error(`Loaded configuration from ${configPath}`)
-      return parsed
-    }
+    fs.lstatSync(configPath)
   } catch (error) {
-    console.error(`Error loading JSON config from ${configPath}:`, error)
+    if (optional && (error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+    throw new Error(`Cannot access configuration file: ${configPath}`)
   }
-  return {}
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(fs.readFileSync(configPath, 'utf8'))
+  } catch {
+    throw new Error(`Cannot read or parse configuration file: ${configPath}`)
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`Expected an object in configuration file: ${configPath}`)
+  }
+  console.error(`Loaded configuration from ${configPath}`)
+  return parsed as Record<string, any>
 }
 
 const resolveSpecPath = (value: string, baseDirectory: string): string =>
@@ -240,18 +267,26 @@ function logConfigSummary(resolved: AppConfig): void {
   if (resolved.specConfigs.length > 1) {
     console.error(`- OpenAPI Specs: ${resolved.specConfigs.length} entries`)
     resolved.specConfigs.forEach((specCfg, idx) => {
-      console.error(`  [${idx + 1}] Spec: ${specCfg.specPath}`)
+      console.error(
+        `  [${idx + 1}] Spec: ${isHttpUrl(specCfg.specPath) ? safeUrlForLogging(specCfg.specPath) : specCfg.specPath}`,
+      )
       if (specCfg.overlayPaths.length > 0) {
-        console.error(`      Overlays: ${specCfg.overlayPaths.join(', ')}`)
+        console.error(
+          `      Overlays: ${specCfg.overlayPaths.map((p) => (isHttpUrl(p) ? safeUrlForLogging(p) : p)).join(', ')}`,
+        )
       }
       if (specCfg.targetApiBaseUrl) {
         console.error(`      Target API Base URL: ${safeUrlForLogging(specCfg.targetApiBaseUrl)}`)
       }
     })
   } else {
-    console.error(`- OpenAPI Spec: ${resolved.specPath}`)
+    console.error(
+      `- OpenAPI Spec: ${isHttpUrl(resolved.specPath) ? safeUrlForLogging(resolved.specPath) : resolved.specPath}`,
+    )
     if (resolved.overlayPaths.length > 0) {
-      console.error(`- Overlays: ${resolved.overlayPaths.join(', ')}`)
+      console.error(
+        `- Overlays: ${resolved.overlayPaths.map((p) => (isHttpUrl(p) ? safeUrlForLogging(p) : p)).join(', ')}`,
+      )
     }
   }
   console.error(`- MCP Transport: ${resolved.transport}`)
@@ -270,13 +305,25 @@ function logConfigSummary(resolved: AppConfig): void {
  * Pure/explicit configuration loader with no import-time side effects.
  */
 export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
+  const cwd = options.cwd ?? process.cwd()
   const shouldLoadDotenv = options.loadDotenv ?? options.env === undefined
-  if (shouldLoadDotenv) {
-    dotenv.config()
+  let env: NodeJS.ProcessEnv
+  if (options.env !== undefined) {
+    let parsedDotenv: Record<string, string> = {}
+    if (shouldLoadDotenv) {
+      const dotenvPath = path.join(cwd, '.env')
+      if (fs.existsSync(dotenvPath)) {
+        parsedDotenv = dotenv.parse(fs.readFileSync(dotenvPath, 'utf8'))
+      }
+    }
+    env = { ...parsedDotenv, ...options.env }
+  } else {
+    if (shouldLoadDotenv) {
+      dotenv.config({ path: path.join(cwd, '.env') })
+    }
+    env = process.env
   }
 
-  const env = options.env ?? process.env
-  const cwd = options.cwd ?? process.cwd()
   const argv = parseCliArguments(options.argv ?? hideBin(process.argv))
 
   const customHeadersFromEnv: Record<string, string> = {}
@@ -290,19 +337,15 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
   let loadedConfigPath: string | null = null
   const bundledPackageDirectory = getPackageDirectory()
 
-  if (argv.config) {
-    const configPath = path.resolve(cwd, argv.config)
-    jsonConfig = loadJsonConfig(configPath)
-    loadedConfigPath = Object.keys(jsonConfig).length > 0 ? configPath : null
-  } else if (env.CONFIG_FILE) {
-    const configPath = path.resolve(cwd, env.CONFIG_FILE)
-    jsonConfig = loadJsonConfig(configPath)
-    loadedConfigPath = Object.keys(jsonConfig).length > 0 ? configPath : null
+  const selectedFile = argv.config ?? env.CONFIG_FILE
+  if (selectedFile !== undefined) {
+    loadedConfigPath = path.resolve(cwd, selectedFile)
+    jsonConfig = loadJsonConfig(loadedConfigPath)!
   } else {
     for (const configPath of getConfigPaths(cwd, bundledPackageDirectory)) {
-      const cfg = loadJsonConfig(configPath)
-      if (Object.keys(cfg).length > 0) {
-        jsonConfig = cfg
+      const candidate = loadJsonConfig(configPath, true)
+      if (candidate !== undefined) {
+        jsonConfig = candidate
         loadedConfigPath = configPath
         break
       }
@@ -319,7 +362,7 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
   const envValues = {
     specPath: env.OPENAPI_SPEC_PATH,
     overlays: env.OPENAPI_OVERLAY_PATHS,
-    port: env.MCP_SERVER_PORT ? parseInt(env.MCP_SERVER_PORT, 10) : undefined,
+    port: parsePositiveInteger(env.MCP_SERVER_PORT, 'MCP_SERVER_PORT', 65535),
     host: env.MCP_SERVER_HOST,
     mcpPath: env.MCP_SERVER_PATH,
     corsOrigins: env.MCP_CORS_ORIGINS,
@@ -329,9 +372,9 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
       'MCP_ALLOW_UNAUTHENTICATED_HTTP',
     ),
     readOnly: parseOptionalBooleanEnv(env.MCP_READ_ONLY, 'MCP_READ_ONLY'),
-    transport: env.MCP_TRANSPORT as TransportMode | undefined,
+    transport: parseTransportMode(env.MCP_TRANSPORT, 'MCP_TRANSPORT'),
     targetUrl: env.TARGET_API_BASE_URL,
-    timeout: env.TARGET_API_TIMEOUT_MS ? parseInt(env.TARGET_API_TIMEOUT_MS, 10) : undefined,
+    timeout: parsePositiveInteger(env.TARGET_API_TIMEOUT_MS, 'TARGET_API_TIMEOUT_MS'),
     whitelist: env.MCP_WHITELIST_OPERATIONS,
     blacklist: env.MCP_BLACKLIST_OPERATIONS,
     apiKey: env.API_KEY,
@@ -339,6 +382,13 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
     securityCredentials: env.SECURITY_CREDENTIALS,
     headers: env.CUSTOM_HEADERS,
     disableXMcp: parseOptionalBooleanEnv(env.DISABLE_X_MCP, 'DISABLE_X_MCP'),
+    fetchTimeoutMs: parsePositiveInteger(env.FETCH_TIMEOUT_MS, 'FETCH_TIMEOUT_MS'),
+    fetchMaxBytes: parsePositiveInteger(env.FETCH_MAX_BYTES, 'FETCH_MAX_BYTES'),
+    allowPrivateUrls: parseOptionalBooleanEnv(env.ALLOW_PRIVATE_URLS, 'ALLOW_PRIVATE_URLS'),
+    shutdownTimeoutMs: parsePositiveInteger(env.MCP_SHUTDOWN_TIMEOUT_MS, 'MCP_SHUTDOWN_TIMEOUT_MS'),
+    tronNetwork: env.TRON_NETWORK?.trim() || undefined,
+    tronRpcUrl: optionalTargetUrl(env.TRON_RPC_URL ?? undefined, 'TRON_RPC_URL'),
+    tronGridApiKey: env.TRON_GRID_API_KEY?.trim() || undefined,
   }
 
   const specPath = getValueWithPriority(argv.spec, envValues.specPath, jsonConfig.spec, '')
@@ -347,7 +397,12 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
     argv.spec !== undefined || envValues.specPath !== undefined ? cwd : configBaseDirectory
   const overlaysBaseDirectory =
     argv.overlays !== undefined || envValues.overlays !== undefined ? cwd : configBaseDirectory
-  const port = getValueWithPriority(argv.port, envValues.port, jsonConfig.port, 8080)
+  const port = getValueWithPriority(
+    parsePositiveInteger(argv.port, 'port', 65535),
+    envValues.port,
+    parsePositiveInteger(jsonConfig.port, 'port', 65535),
+    8080,
+  )
   const host = getValueWithPriority(argv.host, envValues.host, jsonConfig.host, '127.0.0.1')
   const mcpPathRaw = getValueWithPriority(argv.mcpPath, envValues.mcpPath, jsonConfig.mcpPath, '/')
   const corsOriginsRaw = getValueWithPriority(
@@ -378,10 +433,14 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
     typeof jsonConfig.readOnly === 'boolean' ? jsonConfig.readOnly : undefined,
     false,
   )
+  for (const field of ['readOnly', 'allowUnauthenticatedHttp', 'disableXMcp']) {
+    if (jsonConfig[field] !== undefined && typeof jsonConfig[field] !== 'boolean')
+      throw new Error(`Invalid ${field}: expected a boolean`)
+  }
   const transport = getValueWithPriority(
-    argv.transport as TransportMode | undefined,
+    parseTransportMode(argv.transport, 'transport'),
     envValues.transport,
-    jsonConfig.transport as TransportMode | undefined,
+    parseTransportMode(jsonConfig.transport, 'transport'),
     'stdio',
   )
   const explicitTargetUrlRaw = getValueWithPriority(
@@ -394,14 +453,23 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
     typeof explicitTargetUrlRaw === 'string' && explicitTargetUrlRaw.trim()
       ? explicitTargetUrlRaw.trim()
       : undefined
+  const hasExplicitSpecOverride = Boolean(
+    (typeof argv.spec === 'string' && argv.spec.trim()) ||
+    (typeof envValues.specPath === 'string' && envValues.specPath.trim()),
+  )
   const targetUrl = optionalTargetUrl(
-    getValueWithPriority(argv.targetUrl, envValues.targetUrl, jsonConfig.targetUrl, undefined),
+    getValueWithPriority(
+      argv.targetUrl,
+      envValues.targetUrl,
+      isBundledConfig && hasExplicitSpecOverride ? undefined : jsonConfig.targetUrl,
+      undefined,
+    ),
     'targetUrl',
   )
   const requestTimeoutMs = getValueWithPriority(
-    argv.timeout,
+    parsePositiveInteger(argv.timeout, 'timeout'),
     envValues.timeout,
-    jsonConfig.timeout,
+    parsePositiveInteger(jsonConfig.timeout, 'timeout'),
     30000,
   )
   const whitelist = getValueWithPriority(
@@ -425,22 +493,30 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
   )
 
   const hasMultiSpecsInJson = Array.isArray(jsonConfig.specs) && jsonConfig.specs.length > 0
-  if (!specPath && !hasMultiSpecsInJson) {
+  const useMultiSpecsFromJson = hasMultiSpecsInJson && !hasExplicitSpecOverride
+  if (!specPath && !useMultiSpecsFromJson) {
     throw new Error(
       'OpenAPI specification path is required. Set OPENAPI_SPEC_PATH, use --spec, or specify in config file.',
     )
   }
 
-  const securityCredentials = argv.securityCredentials
-    ? parseSecurityCredentials(argv.securityCredentials, 'CLI')
-    : envValues.securityCredentials
-      ? parseSecurityCredentials(envValues.securityCredentials, 'ENV')
-      : parseSecurityCredentials(jsonConfig.securityCredentials, 'config file')
-
-  const headerSource = argv.headers ?? envValues.headers ?? jsonConfig.headers
-  const customHeaders: Record<string, string> = {
+  if (typeof apiKey !== 'string' || typeof securitySchemeName !== 'string') {
+    throw new Error('Invalid apiKey or securitySchemeName: expected a string')
+  }
+  if (apiKey.trim() && !securitySchemeName.trim()) {
+    throw new Error(
+      'Invalid configuration: securitySchemeName (SECURITY_SCHEME_NAME) is required when apiKey (API_KEY) is set',
+    )
+  }
+  const explicitCredentials = argv.securityCredentials ?? envValues.securityCredentials
+  const securityCredentials = parseStringMap(
+    explicitCredentials ?? jsonConfig.securityCredentials,
+    'securityCredentials',
+  )
+  const explicitHeaders = argv.headers ?? envValues.headers
+  const customHeaders = {
     ...customHeadersFromEnv,
-    ...parseHeaders(headerSource),
+    ...parseStringMap(explicitHeaders ?? jsonConfig.headers, 'headers'),
   }
 
   const disableXMcp = getValueWithPriority(
@@ -453,37 +529,64 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
   const globalWhitelistPatterns = parseWhitelist(whitelist)
   const globalBlacklistPatterns = parsePatternList(blacklist) || []
 
-  const validSpecEntries = hasMultiSpecsInJson
+  const validSpecEntries = useMultiSpecsFromJson
     ? jsonConfig.specs.filter(
         (specEntry: any) =>
           specEntry && typeof specEntry.spec === 'string' && specEntry.spec.trim(),
       )
     : []
+  const allowGlobalCliOrEnvOverride = isBundledConfig || validSpecEntries.length === 1
+  const hasExplicitOverlaysOverride =
+    argv.overlays !== undefined || envValues.overlays !== undefined
+  const hasExplicitTimeoutOverride = argv.timeout !== undefined || envValues.timeout !== undefined
+  const hasExplicitDisableXMcpOverride =
+    argv.disableXMcp !== undefined || envValues.disableXMcp !== undefined
 
-  const resolvedSpecConfigs: SpecConfig[] = hasMultiSpecsInJson
+  const resolvedSpecConfigs: SpecConfig[] = useMultiSpecsFromJson
     ? validSpecEntries.map((specEntry: any): SpecConfig => {
-        const perSpecHeaders = parseHeaders(specEntry.headers)
-        const selectedOverlays = selectScopedConfigValue(
-          specEntry.overlays,
-          overlays,
-          configBaseDirectory,
-          overlaysBaseDirectory,
-        )
+        const perSpecHeaders = parseStringMap(specEntry.headers, 'specs[].headers')
+        const selectedOverlays =
+          allowGlobalCliOrEnvOverride && hasExplicitOverlaysOverride
+            ? { value: overlays, baseDirectory: overlaysBaseDirectory }
+            : selectScopedConfigValue(
+                specEntry.overlays,
+                overlays,
+                configBaseDirectory,
+                overlaysBaseDirectory,
+              )
         const resolvedTargetApiBaseUrl =
-          (isBundledConfig || validSpecEntries.length === 1) && explicitCliOrEnvTargetUrl
+          allowGlobalCliOrEnvOverride && explicitCliOrEnvTargetUrl
             ? explicitCliOrEnvTargetUrl
             : (optionalTargetUrl(specEntry.targetUrl, 'specs[].targetUrl') ?? targetUrl)
+        const specTimeoutMs = parsePositiveInteger(specEntry.timeout, 'specs[].timeout')
+        const resolvedTimeoutMs =
+          allowGlobalCliOrEnvOverride && hasExplicitTimeoutOverride
+            ? requestTimeoutMs
+            : (specTimeoutMs ?? requestTimeoutMs)
+        const resolvedDisableXMcp =
+          allowGlobalCliOrEnvOverride && hasExplicitDisableXMcpOverride
+            ? disableXMcp
+            : typeof specEntry.disableXMcp === 'boolean'
+              ? specEntry.disableXMcp
+              : disableXMcp
 
+        const globalHeaderOrigin = URL.parse(targetUrl || '')?.origin
+        const shareHeaders =
+          Boolean(resolvedTargetApiBaseUrl) &&
+          (globalHeaderOrigin
+            ? URL.parse(resolvedTargetApiBaseUrl!)?.origin === globalHeaderOrigin
+            : validSpecEntries.length === 1)
         return {
           name: typeof specEntry.name === 'string' ? specEntry.name.trim() : undefined,
           specPath: resolveSpecPath(specEntry.spec.trim(), configBaseDirectory),
           overlayPaths: resolvePathList(selectedOverlays.value, selectedOverlays.baseDirectory),
           targetApiBaseUrl: resolvedTargetApiBaseUrl,
-          requestTimeoutMs:
-            typeof specEntry.timeout === 'number' ? specEntry.timeout : requestTimeoutMs,
-          customHeaders: { ...customHeaders, ...perSpecHeaders },
-          disableXMcp:
-            typeof specEntry.disableXMcp === 'boolean' ? specEntry.disableXMcp : disableXMcp,
+          requestTimeoutMs: resolvedTimeoutMs,
+          fetchTimeoutMs: envValues.fetchTimeoutMs ?? 10000,
+          fetchMaxBytes: envValues.fetchMaxBytes ?? 2 * 1024 * 1024,
+          allowPrivateUrls: envValues.allowPrivateUrls ?? false,
+          customHeaders: { ...(shareHeaders ? customHeaders : {}), ...perSpecHeaders },
+          disableXMcp: resolvedDisableXMcp,
           filter: {
             whitelist: parseWhitelist(specEntry.whitelist) ?? globalWhitelistPatterns,
             blacklist: parsePatternList(specEntry.blacklist) ?? globalBlacklistPatterns,
@@ -497,6 +600,9 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
           overlayPaths: resolvePathList(overlays, overlaysBaseDirectory),
           targetApiBaseUrl: targetUrl,
           requestTimeoutMs,
+          fetchTimeoutMs: envValues.fetchTimeoutMs ?? 10000,
+          fetchMaxBytes: envValues.fetchMaxBytes ?? 2 * 1024 * 1024,
+          allowPrivateUrls: envValues.allowPrivateUrls ?? false,
           customHeaders,
           disableXMcp,
           filter: {
@@ -512,7 +618,24 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
     )
   }
 
+  for (const spec of resolvedSpecConfigs) {
+    if (
+      !spec.targetApiBaseUrl &&
+      hasOutboundApiCredentials({ customHeaders: spec.customHeaders })
+    ) {
+      throw new Error('Configured headers require an explicit targetUrl')
+    }
+  }
   const isMultiSpecDeployment = resolvedSpecConfigs.length > 1
+  const hasExplicitTarget =
+    Boolean(targetUrl) ||
+    (!isMultiSpecDeployment && Boolean(resolvedSpecConfigs[0].targetApiBaseUrl))
+  if (
+    !hasExplicitTarget &&
+    hasOutboundApiCredentials({ apiKey, securityCredentials, customHeaders })
+  ) {
+    throw new Error('Global outbound credentials require an explicit targetUrl')
+  }
   const resolved: AppConfig = {
     specPath: resolvedSpecConfigs[0].specPath,
     overlayPaths: resolvedSpecConfigs[0].overlayPaths,
@@ -531,6 +654,13 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
     requestTimeoutMs: isMultiSpecDeployment
       ? requestTimeoutMs
       : resolvedSpecConfigs[0].requestTimeoutMs,
+    fetchTimeoutMs: envValues.fetchTimeoutMs ?? 10000,
+    fetchMaxBytes: envValues.fetchMaxBytes ?? 2 * 1024 * 1024,
+    allowPrivateUrls: envValues.allowPrivateUrls ?? false,
+    shutdownTimeoutMs: envValues.shutdownTimeoutMs ?? 5000,
+    tronNetwork: envValues.tronNetwork ?? 'mainnet',
+    tronRpcUrl: envValues.tronRpcUrl,
+    tronGridApiKey: envValues.tronGridApiKey,
     apiKey,
     securitySchemeName,
     securityCredentials,

@@ -21,6 +21,8 @@ the selected configuration file.
 
 In a spec entry, `"whitelist": []` disables all operations from that spec. Omit the field to inherit the global filter. A `null` target URL uses the inherited target or the OpenAPI server URL.
 
+Deny rules take precedence when the filters overlap. Replacing the bundled specification also drops its default target. When `SECURITY_SCHEME_NAME` is configured, `API_KEY` is scoped to that security scheme; global credentials apply to the configured origin.
+
 ### Environment Variables
 
 | Variable | Description | Default |
@@ -43,6 +45,8 @@ In a spec entry, `"whitelist": []` disables all operations from that spec. Omit 
 
 Streamable HTTP enforces Bearer authentication by default (`MCP_AUTH_TOKEN` or `--authToken`) using constant-time token digests, and validates loopback `Host` headers when bound to `127.0.0.1` / `localhost` / `::1` to prevent DNS rebinding. Unauthenticated HTTP startup is permitted only when `MCP_ALLOW_UNAUTHENTICATED_HTTP=true` is explicitly set **and** no wallet, outbound API credentials, or write tools are active. Without a wallet, wallet-dependent built-in tools are omitted. Custom OpenAPI operations can still include writes in stdio or authenticated HTTP. Set `MCP_READ_ONLY=true` to skip wallet initialization and register only GET, HEAD and OPTIONS operations from custom specs.
 
+Anonymous HTTP requires an explicit public upstream target. A custom TRON RPC requires authenticated HTTP. Each server admits up to 64 concurrent HTTP MCP requests and returns HTTP 503 when all slots are occupied (while keeping `/healthz` responsive).
+
 HTTP MCP requests are limited to 1 MiB, including chunked bodies, and batches to 100 messages. Tool arguments are limited to 10,000 array elements and object keys in total before schema validation, on both HTTP and stdio. Split larger requests into smaller calls. OpenAPI overlay merges reject `__proto__` keys in either the base document or the overlay.
 
 Browser preflight accepts the MCP protocol headers plus `Authorization`. Unknown requested
@@ -64,9 +68,11 @@ The runtime settings below are still supported by this server:
 
 | Variable | Description |
 |----------|-------------|
-| `TRON_GRID_API_KEY` | Optional TronGrid API key |
-| `TRON_RPC_URL` | Override for TRON RPC endpoint |
+| `TRON_GRID_API_KEY` | API key scoped to official HTTPS TronGrid endpoints |
+| `TRON_RPC_URL` | Custom TRON RPC endpoint bound to the deployment network |
 | `TRON_NETWORK` | Optional default network for SunKit (`mainnet` by default) |
+
+With a custom RPC or a TronGrid key, network-selectable tools use the deployment network (`TRON_NETWORK`). Requests for other networks are rejected before making an RPC call.
 
 ## SUNSWAP Contract Addresses
 

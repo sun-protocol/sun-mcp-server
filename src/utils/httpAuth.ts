@@ -99,11 +99,14 @@ export function isAllowedHttpHostHeader(
 
 export function hasOutboundApiCredentials(options: {
   apiKey?: string
+  rpcUrl?: string
   tronGridApiKey?: string
   securityCredentials?: Record<string, string>
   customHeaders?: Record<string, string>
   specConfigs?: ReadonlyArray<{ customHeaders?: Record<string, string> }>
 }): boolean {
+  if (options.rpcUrl?.trim()) return true
+
   if (typeof options.apiKey === 'string' && options.apiKey.trim().length > 0) {
     return true
   }
@@ -115,7 +118,7 @@ export function hasOutboundApiCredentials(options: {
   if (
     options.securityCredentials &&
     Object.values(options.securityCredentials).some(
-      (value) => typeof value === 'string' && value.trim().length > 0,
+      (value) => typeof value !== 'string' || value.trim().length > 0,
     )
   ) {
     return true

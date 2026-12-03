@@ -6,9 +6,7 @@ const getBalances = jest.fn(async () => ({ balances: [] }))
 
 jest.mock('../../src/wallet', () => ({
   initWallet: jest.fn(async () => undefined),
-  resetWallet: jest.fn(),
-  isWalletConfigured: () => false,
-  getWalletAddress: jest.fn(),
+  resolveTronRpcOptions: () => ({}),
   toSunKitNetworkName: (network?: string) => network || 'mainnet',
 }))
 jest.mock('@sun-protocol/sun-kit', () => ({

@@ -1,18 +1,11 @@
 import { executeApiCall } from '../../src/apiClient'
 import { testConfig } from '../fixtures/test-config'
 import { createTestApiCallDetails } from '../utils/testTypes'
-import { config } from '../../src/config'
-
-jest.mock('../../src/config', () => ({
-  config: {
-    apiKey: 'test-api-key',
-    securitySchemeName: 'test-scheme',
-    securityCredentials: {},
-    customHeaders: { 'X-Test-Header': 'test-value' },
-    disableXMcp: false,
-    requestTimeoutMs: 30000,
-  },
-}))
+const testCredentials = {
+  origin: new URL(testConfig.baseUrl).origin,
+  apiKey: 'test-api-key',
+  securitySchemeName: 'test-scheme',
+}
 
 function jsonResponse(status: number, body?: unknown): Response {
   return new Response(body !== undefined ? JSON.stringify(body) : null, {
@@ -41,6 +34,7 @@ describe('API Client Integration Tests (SUN.IO)', () => {
       pathTemplate: '/apiv2/price',
       serverUrl: testConfig.baseUrl,
       operationId: 'getPrice',
+      customHeaders: { 'X-Test-Header': 'test-value' },
       parameters: [{ name: 'symbol', in: 'query', required: false } as any],
     })
 
@@ -78,6 +72,29 @@ describe('API Client Integration Tests (SUN.IO)', () => {
     expect(result.statusCode).toBe(200)
     expect(result.data).toEqual(testConfig.mockResponses.getPools)
     expect(fetchSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects an oversized upstream body before JSON parsing', async () => {
+    const jsonParse = jest.spyOn(JSON, 'parse')
+    const body = new Uint8Array(4 * 1024 * 1024 + 1)
+    fetchSpy.mockResolvedValueOnce(
+      new Response(body, { headers: { 'content-type': 'application/json' } }),
+    )
+    jsonParse.mockClear()
+    try {
+      const result = await executeApiCall(
+        createTestApiCallDetails({
+          serverUrl: testConfig.baseUrl,
+          pathTemplate: '/metadata',
+        }),
+        {},
+      )
+      expect(result.success).toBe(false)
+      expect(result.data).toBeUndefined()
+      expect(jsonParse).not.toHaveBeenCalled()
+    } finally {
+      jsonParse.mockRestore()
+    }
   })
 
   it('handles API error responses', async () => {
@@ -125,8 +142,84 @@ describe('API Client Integration Tests (SUN.IO)', () => {
     expect(fetchSpy).not.toHaveBeenCalled()
   })
 
+  it('scopes apiKey fallback strictly to securitySchemeName when configured', async () => {
+    const unmatchedDetails = createTestApiCallDetails({
+      method: 'GET',
+      pathTemplate: '/apiv2/private',
+      credentials: testCredentials,
+      serverUrl: testConfig.baseUrl,
+      securityRequirements: [{ 'other-scheme': [] }],
+      securitySchemes: {
+        'other-scheme': { type: 'apiKey', in: 'header', name: 'X-Other-Key' },
+      },
+    })
+    const rejected = await executeApiCall(unmatchedDetails, {})
+    expect(rejected.success).toBe(false)
+    expect(rejected.statusCode).toBe(401)
+    expect(fetchSpy).not.toHaveBeenCalled()
+
+    fetchSpy.mockResolvedValueOnce(jsonResponse(200, { ok: true }))
+    const matchedDetails = createTestApiCallDetails({
+      method: 'GET',
+      pathTemplate: '/apiv2/private',
+      credentials: testCredentials,
+      serverUrl: testConfig.baseUrl,
+      securityRequirements: [{ 'test-scheme': [] }],
+      securitySchemes: {
+        'test-scheme': { type: 'apiKey', in: 'header', name: 'X-Api-Key' },
+      },
+    })
+    const accepted = await executeApiCall(matchedDetails, {})
+    expect(accepted.success).toBe(true)
+    expect(fetchSpy).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({
+        headers: expect.objectContaining({ 'X-Api-Key': 'test-api-key' }),
+      }),
+    )
+  })
+
+  it('sends only credentials for the first fully satisfied security alternative', async () => {
+    const details = createTestApiCallDetails({
+      serverUrl: testConfig.baseUrl,
+      pathTemplate: '/metadata',
+      credentials: {
+        ...testCredentials,
+        securityCredentials: { query: 'unused', cookie: 'unused' },
+      },
+      securityRequirements: [{ query: [], cookie: [], absent: [] }, {}],
+      securitySchemes: {
+        query: { type: 'apiKey', in: 'query', name: 'key' },
+        cookie: { type: 'apiKey', in: 'cookie', name: 'token' },
+      },
+    })
+    fetchSpy.mockResolvedValueOnce(jsonResponse(200, {}))
+    expect((await executeApiCall(details, {})).success).toBe(true)
+    const [url, init] = fetchSpy.mock.calls[0]
+    expect(new URL(url).search).toBe('')
+    expect(init.headers).not.toHaveProperty('Cookie')
+  })
+
+  it('requires a matching origin, scheme name, and string credential', async () => {
+    const details = createTestApiCallDetails({
+      serverUrl: testConfig.baseUrl,
+      pathTemplate: '/metadata',
+      securityRequirements: [{ 'test-scheme': [] }],
+      securitySchemes: { 'test-scheme': { type: 'http', scheme: 'bearer' } },
+    })
+    for (const credentials of [
+      { ...testCredentials, origin: 'https://unrelated.example' },
+      { ...testCredentials, securitySchemeName: '' },
+      { origin: testCredentials.origin, securityCredentials: { 'test-scheme': 123 } } as any,
+    ]) {
+      expect((await executeApiCall({ ...details, credentials }, {})).statusCode).toBe(401)
+    }
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
+
   it('does not expose query, URL, header, or exception credentials in logs', async () => {
     const secrets = {
+      path: 'path-credential-fixture',
       query: 'query-token-fixture',
       signedUrl: 'signed-url-fixture',
       urlPassword: 'url-password-fixture',
@@ -135,7 +228,6 @@ describe('API Client Integration Tests (SUN.IO)', () => {
       privateKey: 'private-key-fixture',
       security: 'security-query-fixture',
     }
-    ;(config.securityCredentials as Record<string, string>).QueryCredential = secrets.security
     fetchSpy.mockRejectedValueOnce(
       Object.assign(new Error(`request failed: ${Object.values(secrets).join(' ')}`), {
         code: 'ERR_NETWORK',
@@ -145,7 +237,11 @@ describe('API Client Integration Tests (SUN.IO)', () => {
     const apiCallDetails = createTestApiCallDetails({
       method: 'GET',
       pathTemplate: '/v1/resource/{resourceId}',
-      serverUrl: `https://user:${secrets.urlPassword}@api.example.test/base?signature=${secrets.signedUrl}`,
+      credentials: {
+        origin: 'https://api.example.test',
+        securityCredentials: { QueryCredential: secrets.security },
+      },
+      serverUrl: `https://user:${secrets.urlPassword}@api.example.test/${secrets.path}?signature=${secrets.signedUrl}`,
       customHeaders: {
         'X-Secret': secrets.xSecret,
         'Private-Key': secrets.privateKey,
@@ -185,8 +281,6 @@ describe('API Client Integration Tests (SUN.IO)', () => {
       expect(capturedLogs).not.toContain(secret)
       expect(result.error).not.toContain(secret)
     }
-
-    delete (config.securityCredentials as Record<string, string>).QueryCredential
   })
 
   it.each([
