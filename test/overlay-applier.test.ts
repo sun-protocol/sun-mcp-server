@@ -83,4 +83,62 @@ describe('OverlayApplier parsing', () => {
     expect(result.self).toBe(result)
     expect(result.info.title).toBe('base')
   })
+
+  it('removes multiple matching array elements in reverse index order without skipping items', () => {
+    const base = {
+      paths: {
+        '/orders': {
+          patch: {
+            summary: 'Old patch',
+            parameters: [
+              { name: 'debug', in: 'query', deprecated: true },
+              { name: 'id', in: 'path' },
+              { name: 'trace', in: 'query', deprecated: true },
+              { name: 'limit', in: 'query' },
+            ],
+          },
+        },
+      },
+    }
+
+    const result = applier.apply(base, {
+      overlay: '1.0.0',
+      info: { title: 'Test', version: '1' },
+      actions: [
+        {
+          target: '$.paths["/orders"].patch.parameters[?(@.deprecated==true)]',
+          remove: true,
+        },
+        {
+          target: '$.paths["/orders"].patch',
+          update: { summary: 'Updated patch' },
+        },
+        {
+          target: '$.paths["/orders"].patch.parameters[?(@.name=="limit")]',
+          update: { description: 'Max rows' },
+        },
+      ],
+    }) as any
+
+    expect(result.paths['/orders'].patch.summary).toBe('Updated patch')
+    expect(result.paths['/orders'].patch.parameters).toEqual([
+      { name: 'id', in: 'path' },
+      { name: 'limit', in: 'query', description: 'Max rows' },
+    ])
+  })
+})
+
+it('aborts failed overlay actions while preserving legal zero matches', () => {
+  const applier = new OverlayApplier()
+  const apply = (target: string) =>
+    applier.apply(
+      { paths: [{ visible: true }] },
+      {
+        overlay: '1.0.0',
+        info: { title: 'Test', version: '1' },
+        actions: [{ target, remove: true }],
+      },
+    )
+  expect(() => apply('$.paths[?(@.visible ===)]')).toThrow()
+  expect(apply('$.missing')).toEqual({ paths: [{ visible: true }] })
 })

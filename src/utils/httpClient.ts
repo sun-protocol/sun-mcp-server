@@ -1,3 +1,4 @@
+import { BlockList, isIP } from 'node:net'
 import { safeUrlForLogging } from './logging'
 
 const DEFAULT_FETCH_TIMEOUT_MS = 10000
@@ -5,23 +6,36 @@ const DEFAULT_MAX_BYTES = 2 * 1024 * 1024 // 2MB
 const MAX_REDIRECT_HOPS = 5
 const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308])
 
-function isPrivateIpv4(ipv4: string): boolean {
-  if (!/^\d{1,3}(?:\.\d{1,3}){3}$/.test(ipv4)) {
-    return false
-  }
-  const octets = ipv4.split('.').map((n) => Number(n))
-  if (octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
-    return true
-  }
-  const [a, b] = octets
-  if (a === 0) return true
-  if (a === 10) return true
-  if (a === 100 && b >= 64 && b <= 127) return true
-  if (a === 127) return true
-  if (a === 169 && b === 254) return true
-  if (a === 172 && b >= 16 && b <= 31) return true
-  if (a === 192 && b === 168) return true
-  return false
+const nonPublic = new BlockList()
+for (const [address, prefix] of [
+  ['0.0.0.0', 8],
+  ['10.0.0.0', 8],
+  ['100.64.0.0', 10],
+  ['127.0.0.0', 8],
+  ['169.254.0.0', 16],
+  ['172.16.0.0', 12],
+  ['192.0.0.0', 24],
+  ['192.0.2.0', 24],
+  ['192.88.99.0', 24],
+  ['192.168.0.0', 16],
+  ['198.18.0.0', 15],
+  ['198.51.100.0', 24],
+  ['203.0.113.0', 24],
+  ['224.0.0.0', 4],
+  ['240.0.0.0', 4],
+] as const) {
+  nonPublic.addSubnet(address, prefix, 'ipv4')
+}
+
+const globalUnicastV6 = new BlockList()
+globalUnicastV6.addSubnet('2000::', 3, 'ipv6')
+for (const [address, prefix] of [
+  ['2001::', 23],
+  ['2001:db8::', 32],
+  ['2002::', 16],
+  ['3fff::', 20],
+] as const) {
+  nonPublic.addSubnet(address, prefix, 'ipv6')
 }
 
 export function isPrivateOrLocalHost(hostname: string): boolean {
@@ -30,66 +44,84 @@ export function isPrivateOrLocalHost(hostname: string): boolean {
     .toLowerCase()
     .replace(/^\[|\]$/g, '')
     .replace(/\.$/, '')
-  if (
-    !host ||
-    host === 'localhost' ||
-    host.endsWith('.localhost') ||
-    host === '::' ||
-    host === '::1'
-  ) {
-    return true
-  }
-
-  if (isPrivateIpv4(host)) {
-    return true
-  }
-
-  if (host.startsWith('::ffff:')) {
-    const mapped = host.slice('::ffff:'.length)
-    if (isPrivateIpv4(mapped)) {
-      return true
-    }
-    const hexParts = mapped.split(':')
-    if (hexParts.length === 2 && hexParts.every((part) => /^[0-9a-f]{1,4}$/.test(part))) {
-      const hi = parseInt(hexParts[0], 16)
-      const lo = parseInt(hexParts[1], 16)
-      const ipv4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`
-      if (isPrivateIpv4(ipv4)) {
-        return true
-      }
-    }
-  }
-
-  // Unique local (fc00::/7) and link-local (fe80::/10) IPv6 ranges
-  if (/^f[cd][0-9a-f]{0,2}:/.test(host) || /^fe[89ab][0-9a-f]?:/.test(host)) {
-    return true
-  }
-
+  if (!host || host === 'localhost' || host.endsWith('.localhost')) return true
+  const family = isIP(host)
+  if (family === 4) return nonPublic.check(host, 'ipv4')
+  if (family === 6) return !globalUnicastV6.check(host, 'ipv6') || nonPublic.check(host, 'ipv6')
   return false
 }
 
-function validateRemoteUrl(rawUrl: string): URL {
+function parsePositiveEnvInt(raw: string | undefined, fallback: number): number {
+  if (!raw || !/^\d+$/.test(raw.trim())) return fallback
+  const parsed = Number(raw.trim())
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback
+}
+
+function sanitizeErrorText(message: string): string {
+  return message.replace(/https?:\/\/\S+/gi, (match) => safeUrlForLogging(match))
+}
+
+function validateRemoteUrl(rawUrl: string | URL, allowPrivate: boolean): URL {
   const parsed = new URL(rawUrl)
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error(`Unsupported URL protocol: ${parsed.protocol}`)
   }
-  if (process.env.ALLOW_PRIVATE_URLS !== 'true' && isPrivateOrLocalHost(parsed.hostname)) {
+  if (!allowPrivate && isPrivateOrLocalHost(parsed.hostname)) {
     throw new Error(`Blocked private/local URL host: ${parsed.hostname}`)
   }
   return parsed
 }
 
+/** Counts bytes from fetch's decoded body stream, independent of Content-Length and UTF-16 length. */
+export async function readBoundedResponseText(
+  response: Response,
+  maxBytes: number,
+): Promise<string> {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) {
+    throw new Error('Invalid response byte limit')
+  }
+  if (!response.body) return ''
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let bytes = 0
+  let text = ''
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) return text + decoder.decode()
+      bytes += value.byteLength
+      if (bytes > maxBytes) {
+        await reader.cancel().catch(() => undefined)
+        throw new Error(`Response exceeds ${maxBytes} bytes`)
+      }
+      text += decoder.decode(value, { stream: true })
+    }
+  } finally {
+    reader.releaseLock()
+  }
+}
+
+export interface FetchFromUrlOptions {
+  timeoutMs?: number
+  maxBytes?: number
+  allowPrivateUrls?: boolean
+}
+
 /**
  * Fetches content from an HTTP URL using Node's built-in fetch.
  */
-export async function fetchFromUrl(url: string): Promise<string> {
+export async function fetchFromUrl(url: string, options?: FetchFromUrlOptions): Promise<string> {
   let timeout: NodeJS.Timeout | undefined
   const safeUrl = safeUrlForLogging(url)
   try {
-    let currentUrl = validateRemoteUrl(url).toString()
+    const allowPrivate = options?.allowPrivateUrls ?? process.env.ALLOW_PRIVATE_URLS === 'true'
+    let currentUrl = validateRemoteUrl(url, allowPrivate).href
 
-    const timeoutMs = Number(process.env.FETCH_TIMEOUT_MS || DEFAULT_FETCH_TIMEOUT_MS)
-    const maxBytes = Number(process.env.FETCH_MAX_BYTES || DEFAULT_MAX_BYTES)
+    const timeoutMs =
+      options?.timeoutMs ??
+      parsePositiveEnvInt(process.env.FETCH_TIMEOUT_MS, DEFAULT_FETCH_TIMEOUT_MS)
+    const maxBytes =
+      options?.maxBytes ?? parsePositiveEnvInt(process.env.FETCH_MAX_BYTES, DEFAULT_MAX_BYTES)
     let activeRequest: AbortController
     timeout = setTimeout(() => activeRequest.abort(), timeoutMs)
 
@@ -111,19 +143,16 @@ export async function fetchFromUrl(url: string): Promise<string> {
           if (!location) {
             throw new Error(`Redirect response ${response.status} missing Location header`)
           }
-          currentUrl = validateRemoteUrl(new URL(location, currentUrl).href).href
+          currentUrl = validateRemoteUrl(new URL(location, currentUrl), allowPrivate).href
           continue
         }
         if (!response.ok) {
           throw new Error(`HTTP error! status: ${response.status} - ${response.statusText}`)
         }
 
-        const content = await response.text()
+        const content = await readBoundedResponseText(response, maxBytes)
         bodyConsumed = true
-        if (content.length > maxBytes) {
-          throw new Error(`Response too large: ${content.length} bytes (max ${maxBytes})`)
-        }
-        console.error(`Successfully fetched ${content.length} bytes from ${safeUrl}`)
+        console.error(`Successfully fetched document from ${safeUrl}`)
         return content
       } finally {
         activeRequest.abort()
@@ -133,9 +162,10 @@ export async function fetchFromUrl(url: string): Promise<string> {
       }
     }
   } catch (error) {
-    const errorName = error instanceof Error ? error.name : 'Error'
-    console.error(`Error fetching from URL ${safeUrl}: ${errorName}`)
-    throw new Error(`Remote fetch failed: ${errorName}`)
+    const reason =
+      error instanceof Error ? sanitizeErrorText(error.message || error.name) : String(error)
+    console.error(`Error fetching from URL ${safeUrl}: ${reason}`)
+    throw new Error(`Remote fetch failed: ${reason}`)
   } finally {
     if (timeout) clearTimeout(timeout)
   }
