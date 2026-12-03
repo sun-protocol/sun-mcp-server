@@ -3,6 +3,7 @@ import {
   anyNetworkParam,
   defineSunswapTool,
   optionalAbiParam,
+  optionalSlippageParam,
   READ_ONLY_ANNOTATIONS,
   serializeContractResult,
   swapNetworkParam,
@@ -66,6 +67,7 @@ export function createSwapExactInputTool({ kit }: SunswapToolsDeps) {
     errorPrefix: 'Error executing swapExactInput',
     execute: async (input) => {
       const validated = await validateSwapExactInputRequest(
+        kit.wallet,
         resolveSwapNetwork(input.network, kit.network),
         input,
       )
@@ -90,10 +92,9 @@ export function createSimpleSwapTool({ kit }: SunswapToolsDeps) {
           "Amount of input token in raw units (e.g. '1000000' for 1 USDT with 6 decimals).",
         ),
       network: anyNetworkParam(),
-      slippage: z
-        .number()
-        .optional()
-        .describe('Slippage tolerance as a decimal (e.g. 0.005 for 0.5%). Default: 0.005'),
+      slippage: optionalSlippageParam(
+        'Slippage tolerance as a decimal (e.g. 0.005 for 0.5%). Default: 0.005',
+      ),
     },
     annotations: WRITE_ANNOTATIONS('SUNSwap Simple Swap'),
     errorPrefix: 'Error executing swap',

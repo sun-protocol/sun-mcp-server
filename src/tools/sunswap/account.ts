@@ -1,13 +1,13 @@
 import { z } from 'zod'
-import { getWalletAddress } from '../../wallet'
 import {
   anyNetworkParam,
   defineSunswapTool,
+  instanceWalletAddress,
   READ_ONLY_ANNOTATIONS,
   type SunswapToolsDeps,
 } from './shared'
 
-export function createWalletAddressTool() {
+export function createWalletAddressTool({ kit }: SunswapToolsDeps) {
   return defineSunswapTool({
     name: 'sunswap_get_wallet_address',
     description: 'Get the active TRON wallet address for SUN.IO/SUNSWAP interactions.',
@@ -15,11 +15,12 @@ export function createWalletAddressTool() {
       network: anyNetworkParam(),
     },
     annotations: READ_ONLY_ANNOTATIONS('SUNSwap Get Wallet Address', true),
+    errorPrefix: 'Error getting wallet address',
     execute: async ({ network }) => {
-      const address = await getWalletAddress()
+      const address = await instanceWalletAddress(kit.wallet)
       return {
         address,
-        network: network || 'mainnet',
+        network: network || kit.network,
         message:
           'This is the TRON wallet address that will be used for SUN.IO/SUNSWAP transactions.',
       }
@@ -48,22 +49,31 @@ export function createBalancesTool({ kit }: SunswapToolsDeps) {
               .describe('Required for TRC20: token contract address'),
           }),
         )
+        .min(1)
         .describe(
           "Assets to query. Include at least one entry, e.g. [{ type: 'TRX' }] or TRC20 tokens.",
         ),
     },
     annotations: READ_ONLY_ANNOTATIONS('SUNSwap Get Balances'),
     errorPrefix: 'Error getting balances',
-    execute: async ({ network, ownerAddress, tokens }) =>
-      kit.getBalances({
+    execute: async ({ network, ownerAddress, tokens }) => {
+      for (const token of tokens) {
+        if (token.type === 'TRC20' && !token.tokenAddress?.trim()) {
+          throw new Error('tokenAddress is required when token type is TRC20.')
+        }
+      }
+      const resolvedOwner =
+        ownerAddress?.trim() || (kit.wallet ? (await kit.wallet.getAddress())?.trim() : '') || ''
+      return kit.getBalances({
         network,
-        ownerAddress,
+        ownerAddress: ownerAddress?.trim() || undefined,
         tokens: tokens.map((t) => ({
-          address: ownerAddress || '',
+          address: resolvedOwner,
           type: t.type,
-          tokenAddress: t.tokenAddress,
+          tokenAddress: t.tokenAddress?.trim() || undefined,
         })),
-      }),
+      })
+    },
   })
 }
 
@@ -81,6 +91,11 @@ export function createTokenPriceTool({ api }: SunswapToolsDeps) {
     },
     annotations: READ_ONLY_ANNOTATIONS('SUNSwap Get Token Price'),
     errorPrefix: 'Error fetching token price',
-    execute: async ({ tokenAddress, symbol }) => api.getPrice({ tokenAddress, symbol }),
+    execute: async ({ tokenAddress, symbol }) => {
+      if (!tokenAddress?.trim() && !symbol?.trim()) {
+        throw new Error('Provide at least one of tokenAddress or symbol.')
+      }
+      return api.getPrice({ tokenAddress, symbol })
+    },
   })
 }

@@ -473,7 +473,7 @@ Decrease liquidity of an existing SUNSWAP V3 position. If token0/token1/fee are 
 
 ### sunswap_v4_mint_position
 
-Mint a new SUNSWAP V4 concentrated liquidity position. Uses Permit2 for token authorization. If pool doesn't exist, provide sqrtPriceX96 to auto-create. Supports auto-compute: if tickLower/tickUpper are omitted, defaults to ±100*tickSpacing from current tick; if only one amount is provided, calculates the other.
+Mint a new SUNSWAP V4 concentrated liquidity position. Uses Permit2 for token authorization. To initialize a missing pool, set createPoolIfNeeded to true and provide sqrtPriceX96. Supports auto-compute: if tickLower/tickUpper are omitted, defaults to ±100*tickSpacing from current tick; if only one amount is provided, calculates the other.
 
 - 风险: `write, destructive, open-world`
 

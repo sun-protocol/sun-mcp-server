@@ -3,6 +3,7 @@ import {
   defineSunswapTool,
   optionalAbiParam,
   optionalDeadlineParam,
+  optionalUnsignedIntParam,
   swapNetworkParam,
   WRITE_ANNOTATIONS,
   type SunswapToolsDeps,
@@ -42,7 +43,7 @@ export function createV3CollectTool({ kit }: SunswapToolsDeps) {
         resolveSwapNetwork(input.network, kit.network),
         input.positionManagerAddress,
       )
-      const recipient = await resolveAndValidateOptionalRecipient(input.recipient)
+      const recipient = await resolveAndValidateOptionalRecipient(kit.wallet, input.recipient)
       return kit.collectPositionV3({ ...input, network, positionManagerAddress, recipient })
     },
   })
@@ -62,14 +63,17 @@ export function createV3PositionTools({ kit }: SunswapToolsDeps) {
         token1: z.string().describe('Token1 contract address.'),
         fee: z
           .number()
+          .int()
           .optional()
           .describe('Pool fee tier (e.g. 100, 500, 3000). Defaults to 3000 if omitted.'),
         tickLower: z
           .number()
+          .int()
           .optional()
           .describe('Lower tick. If omitted, auto-set to currentTick - 50*tickSpacing.'),
         tickUpper: z
           .number()
+          .int()
           .optional()
           .describe('Upper tick. If omitted, auto-set to currentTick + 50*tickSpacing.'),
         amount0Desired: z
@@ -84,14 +88,12 @@ export function createV3PositionTools({ kit }: SunswapToolsDeps) {
           .describe(
             'Desired amount of token1 (raw units). If only one side is provided, the other is auto-calculated.',
           ),
-        amount0Min: z
-          .string()
-          .optional()
-          .describe('Minimum amount of token0. Defaults to amount0Desired * 95%.'),
-        amount1Min: z
-          .string()
-          .optional()
-          .describe('Minimum amount of token1. Defaults to amount1Desired * 95%.'),
+        amount0Min: optionalUnsignedIntParam(
+          'Minimum amount of token0. Defaults to amount0Desired * 95%.',
+        ),
+        amount1Min: optionalUnsignedIntParam(
+          'Minimum amount of token1. Defaults to amount1Desired * 95%.',
+        ),
         recipient: z
           .string()
           .optional()
@@ -101,11 +103,18 @@ export function createV3PositionTools({ kit }: SunswapToolsDeps) {
       annotations: WRITE_ANNOTATIONS('SUNSwap V3 Mint Position'),
       errorPrefix: 'Error minting V3 position',
       execute: async (input) => {
+        if (
+          input.tickLower !== undefined &&
+          input.tickUpper !== undefined &&
+          input.tickLower >= input.tickUpper
+        ) {
+          throw new Error('tickLower must be strictly less than tickUpper.')
+        }
         const { network, positionManagerAddress } = validateAllowedV3PositionManager(
           resolveSwapNetwork(input.network, kit.network),
           input.positionManagerAddress,
         )
-        const recipient = await resolveAndValidateOptionalRecipient(input.recipient)
+        const recipient = await resolveAndValidateOptionalRecipient(kit.wallet, input.recipient)
         return kit.mintPositionV3({ ...input, network, positionManagerAddress, recipient })
       },
     }),
@@ -127,13 +136,19 @@ export function createV3PositionTools({ kit }: SunswapToolsDeps) {
           .string()
           .optional()
           .describe('Token1 address. Required for single-sided auto-compute and approval.'),
-        fee: z.number().optional().describe('Pool fee tier for pool lookup. Defaults to 3000.'),
+        fee: z
+          .number()
+          .int()
+          .optional()
+          .describe('Pool fee tier for pool lookup. Defaults to 3000.'),
         tickLower: z
           .number()
+          .int()
           .optional()
           .describe('Lower tick override. If omitted, reads from the existing on-chain position.'),
         tickUpper: z
           .number()
+          .int()
           .optional()
           .describe('Upper tick override. If omitted, reads from the existing on-chain position.'),
         amount0Desired: z
@@ -148,19 +163,24 @@ export function createV3PositionTools({ kit }: SunswapToolsDeps) {
           .describe(
             'Desired additional amount of token1. Auto-computed if only amount0Desired is given.',
           ),
-        amount0Min: z
-          .string()
-          .optional()
-          .describe('Minimum additional token0. Defaults to amount0Desired * 95%.'),
-        amount1Min: z
-          .string()
-          .optional()
-          .describe('Minimum additional token1. Defaults to amount1Desired * 95%.'),
+        amount0Min: optionalUnsignedIntParam(
+          'Minimum additional token0. Defaults to amount0Desired * 95%.',
+        ),
+        amount1Min: optionalUnsignedIntParam(
+          'Minimum additional token1. Defaults to amount1Desired * 95%.',
+        ),
         deadline: optionalDeadlineParam(),
       },
       annotations: WRITE_ANNOTATIONS('SUNSwap V3 Increase Liquidity'),
       errorPrefix: 'Error increasing V3 liquidity',
       execute: async (input) => {
+        if (
+          input.tickLower !== undefined &&
+          input.tickUpper !== undefined &&
+          input.tickLower >= input.tickUpper
+        ) {
+          throw new Error('tickLower must be strictly less than tickUpper.')
+        }
         const { network, positionManagerAddress } = validateAllowedV3PositionManager(
           resolveSwapNetwork(input.network, kit.network),
           input.positionManagerAddress,
@@ -186,15 +206,17 @@ export function createV3PositionTools({ kit }: SunswapToolsDeps) {
             'Token0 address. Providing token0/token1/fee enables auto amountMin computation.',
           ),
         token1: z.string().optional().describe('Token1 address.'),
-        fee: z.number().optional().describe('Pool fee tier for pool lookup. Defaults to 3000.'),
-        amount0Min: z
-          .string()
+        fee: z
+          .number()
+          .int()
           .optional()
-          .describe('Minimum token0 to receive. Auto-calculated with 5% slippage if omitted.'),
-        amount1Min: z
-          .string()
-          .optional()
-          .describe('Minimum token1 to receive. Auto-calculated with 5% slippage if omitted.'),
+          .describe('Pool fee tier for pool lookup. Defaults to 3000.'),
+        amount0Min: optionalUnsignedIntParam(
+          'Minimum token0 to receive. Auto-calculated with 5% slippage if omitted.',
+        ),
+        amount1Min: optionalUnsignedIntParam(
+          'Minimum token1 to receive. Auto-calculated with 5% slippage if omitted.',
+        ),
         deadline: optionalDeadlineParam(),
       },
       annotations: WRITE_ANNOTATIONS('SUNSwap V3 Decrease Liquidity'),

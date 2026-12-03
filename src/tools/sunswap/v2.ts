@@ -3,6 +3,7 @@ import {
   defineSunswapTool,
   optionalAbiParam,
   optionalDeadlineParam,
+  optionalUnsignedIntParam,
   swapNetworkParam,
   WRITE_ANNOTATIONS,
   type SunswapToolsDeps,
@@ -30,18 +31,12 @@ export function createV2Tools({ kit }: SunswapToolsDeps) {
         tokenB: z.string().describe('Token B contract address.'),
         amountADesired: z.string().describe('Desired amount of token A (raw units).'),
         amountBDesired: z.string().describe('Desired amount of token B (raw units).'),
-        amountAMin: z
-          .string()
-          .optional()
-          .describe(
-            'Minimum amount of token A to add. If omitted, defaults to amountADesired with a 5% slippage buffer.',
-          ),
-        amountBMin: z
-          .string()
-          .optional()
-          .describe(
-            'Minimum amount of token B to add. If omitted, defaults to amountBDesired with a 5% slippage buffer.',
-          ),
+        amountAMin: optionalUnsignedIntParam(
+          'Minimum amount of token A to add. If omitted, defaults to amountADesired with a 5% slippage buffer.',
+        ),
+        amountBMin: optionalUnsignedIntParam(
+          'Minimum amount of token B to add. If omitted, defaults to amountBDesired with a 5% slippage buffer.',
+        ),
         to: z
           .string()
           .optional()
@@ -57,7 +52,7 @@ export function createV2Tools({ kit }: SunswapToolsDeps) {
           resolveSwapNetwork(input.network, kit.network),
           input.routerAddress,
         )
-        const to = await resolveAndValidateOptionalRecipient(input.to)
+        const to = await resolveAndValidateOptionalRecipient(kit.wallet, input.to)
         return kit.addLiquidityV2({ ...input, network, routerAddress, to })
       },
     }),
@@ -81,18 +76,12 @@ export function createV2Tools({ kit }: SunswapToolsDeps) {
             'Token B underlying contract address in the V2 pool (LP token is derived automatically from the factory).',
           ),
         liquidity: z.string().describe('Amount of LP tokens to burn.'),
-        amountAMin: z
-          .string()
-          .optional()
-          .describe(
-            'Minimum amount of token A to receive. If omitted, it is computed from pool reserves based on the LP share with a 5% slippage buffer.',
-          ),
-        amountBMin: z
-          .string()
-          .optional()
-          .describe(
-            'Minimum amount of token B to receive. If omitted, it is computed from pool reserves based on the LP share with a 5% slippage buffer.',
-          ),
+        amountAMin: optionalUnsignedIntParam(
+          'Minimum amount of token A to receive. If omitted, it is computed from pool reserves based on the LP share with a 5% slippage buffer.',
+        ),
+        amountBMin: optionalUnsignedIntParam(
+          'Minimum amount of token B to receive. If omitted, it is computed from pool reserves based on the LP share with a 5% slippage buffer.',
+        ),
         to: z
           .string()
           .optional()
@@ -108,7 +97,7 @@ export function createV2Tools({ kit }: SunswapToolsDeps) {
           resolveSwapNetwork(input.network, kit.network),
           input.routerAddress,
         )
-        const to = await resolveAndValidateOptionalRecipient(input.to)
+        const to = await resolveAndValidateOptionalRecipient(kit.wallet, input.to)
         return kit.removeLiquidityV2({ ...input, network, routerAddress, to })
       },
     }),

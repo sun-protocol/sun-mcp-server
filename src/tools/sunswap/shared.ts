@@ -7,6 +7,12 @@ export interface SunswapToolsDeps {
   kit: SunKit
 }
 
+export async function instanceWalletAddress(wallet: SunKit['wallet']): Promise<string> {
+  const address = (await wallet?.getAddress())?.trim()
+  if (!address) throw new Error('Unable to resolve the wallet address for this SUNSwap instance.')
+  return address
+}
+
 export interface SunswapToolSpec<T extends z.ZodRawShape = z.ZodRawShape> {
   name: string
   description: string
@@ -53,8 +59,18 @@ export const optionalDeadlineParam = (
   description = 'Unix timestamp deadline. Defaults to now + 30 minutes.',
 ) => z.union([z.string(), z.number()]).optional().describe(description)
 
+export const optionalUnsignedIntParam = (description: string) =>
+  z
+    .string()
+    .regex(/^\d+$/, 'Expected an unsigned integer in raw token units.')
+    .optional()
+    .describe(description)
+
+export const optionalSlippageParam = (description: string) =>
+  z.number().gt(0).lt(1).optional().describe(description)
+
 export const optionalV4SlippageParam = () =>
-  z.number().optional().describe('Slippage tolerance (e.g. 0.005 for 0.5%). Defaults to 0.05 (5%).')
+  optionalSlippageParam('Slippage tolerance (e.g. 0.005 for 0.5%). Defaults to 0.05 (5%).')
 
 export function serializeContractResult(result: unknown): string {
   return JSON.stringify(

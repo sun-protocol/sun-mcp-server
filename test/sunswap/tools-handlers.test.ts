@@ -30,6 +30,7 @@ jest.mock('@sun-protocol/permit2-sdk', () => ({
   },
 }))
 
+import { SunKit } from '@sun-protocol/sun-kit'
 import { TronWeb, utils } from 'tronweb'
 import { registerSunswapTools, type SunswapToolsDeps } from '../../src/tools/sunswap'
 
@@ -64,6 +65,7 @@ function jsonOf(result: any): any {
 function mockKit(overrides: Record<string, jest.Mock> = {}) {
   return {
     network: 'mainnet',
+    wallet: { getAddress: jest.fn().mockResolvedValue('TNUC9Qb1rRpS5CbWLmNMxXBjyFoydXjWFR') },
     getBalances: jest
       .fn()
       .mockResolvedValue([{ address: 'TAddr1', type: 'TRX', balance: '100000000' }]),
@@ -110,16 +112,6 @@ function mockApi(overrides: Record<string, jest.Mock> = {}) {
 }
 
 // ---------------------------------------------------------------------------
-// Wallet mocks — we need to control the wallet module for some handlers
-// ---------------------------------------------------------------------------
-
-const mockGetWalletAddress = jest.fn().mockResolvedValue('TNUC9Qb1rRpS5CbWLmNMxXBjyFoydXjWFR')
-
-jest.mock('../../src/wallet', () => ({
-  getWalletAddress: (...args: any[]) => mockGetWalletAddress(...args),
-}))
-
-// ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
 
@@ -146,7 +138,7 @@ describe('sunswap tool handlers', () => {
 
       expect(data.address).toBe('TNUC9Qb1rRpS5CbWLmNMxXBjyFoydXjWFR')
       expect(data.network).toBe('nile')
-      expect(mockGetWalletAddress).toHaveBeenCalled()
+      expect(kit.wallet.getAddress).toHaveBeenCalled()
     })
 
     it('defaults network to mainnet when omitted', async () => {
@@ -374,6 +366,7 @@ describe('sunswap tool handlers', () => {
       kit.network = 'nile'
       const v2 = 'TMn1qrmYUMSTXo9babrJLzepKZoPC7M6Sy'
       const v3 = 'TPQzqHbCzQfoVdAV6bLwGDos8Lk2UjXz2R'
+      const position = { positionManagerAddress: v3, amount0Min: '1', amount1Min: '0' }
       const cases = [
         [
           'sunswap_swap_exact_input',
@@ -383,9 +376,9 @@ describe('sunswap tool handlers', () => {
         ['sunswap_v2_add_liquidity', 'addLiquidityV2', { routerAddress: v2 }],
         ['sunswap_v2_remove_liquidity', 'removeLiquidityV2', { routerAddress: v2 }],
         ['sunswap_v3_collect', 'collectPositionV3', { positionManagerAddress: v3 }],
-        ['sunswap_v3_mint_position', 'mintPositionV3', { positionManagerAddress: v3 }],
-        ['sunswap_v3_increase_liquidity', 'increaseLiquidityV3', { positionManagerAddress: v3 }],
-        ['sunswap_v3_decrease_liquidity', 'decreaseLiquidityV3', { positionManagerAddress: v3 }],
+        ['sunswap_v3_mint_position', 'mintPositionV3', position],
+        ['sunswap_v3_increase_liquidity', 'increaseLiquidityV3', position],
+        ['sunswap_v3_decrease_liquidity', 'decreaseLiquidityV3', position],
       ] as const
       for (const [tool, method, input] of cases) {
         await handlers[tool](input)
@@ -401,25 +394,33 @@ describe('sunswap tool handlers', () => {
       expect(kit.swapExactInput.mock.lastCall[0].network).toBe('mainnet')
     })
 
-    it('allows native TRX input when attached value matches amountIn', async () => {
-      const result = await handlers.sunswap_swap_exact_input({
-        routerAddress: 'TCFNp179Lg46D16zKoumd4Poa2WFFdtqYj',
-        args: [
-          ['T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb', 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t'],
-          ['v2'],
-          [2],
-          [0],
-          {
-            amountIn: '5000000',
-            amountOutMin: '600000',
-            to: 'TNUC9Qb1rRpS5CbWLmNMxXBjyFoydXjWFR',
-            deadline: 1800000000,
-          },
-        ],
-        value: '5000000',
-      })
-      expect(jsonOf(result).txid).toBe('tx-swap-input')
-      expect(kit.swapExactInput).toHaveBeenCalledWith(expect.objectContaining({ value: '5000000' }))
+    it('allows native TRX input across Base58, TRON hex, and EVM hex when attached value matches amountIn', async () => {
+      for (const nativeTrx of [
+        'T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb',
+        '410000000000000000000000000000000000000000',
+        '0x0000000000000000000000000000000000000000',
+      ]) {
+        const result = await handlers.sunswap_swap_exact_input({
+          routerAddress: 'TCFNp179Lg46D16zKoumd4Poa2WFFdtqYj',
+          args: [
+            [nativeTrx, 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t'],
+            ['v2'],
+            [2],
+            [0],
+            {
+              amountIn: '5000000',
+              amountOutMin: '600000',
+              to: 'TNUC9Qb1rRpS5CbWLmNMxXBjyFoydXjWFR',
+              deadline: 1800000000,
+            },
+          ],
+          value: '5000000',
+        })
+        expect(jsonOf(result).txid).toBe('tx-swap-input')
+        expect(kit.swapExactInput).toHaveBeenLastCalledWith(
+          expect.objectContaining({ value: '5000000' }),
+        )
+      }
     })
 
     it('rejects arbitrary non-router contract addresses (e.g. TRC20 token)', async () => {
@@ -442,6 +443,67 @@ describe('sunswap tool handlers', () => {
       expect(result.isError).toBe(true)
       expect(textOf(result)).toContain('not allowed on SUNSwap SmartExchangeRouter')
       expect(kit.swapExactInput).not.toHaveBeenCalled()
+    })
+
+    it('binds each checked recipient and SDK signing request to the same instance', async () => {
+      const alice = TronWeb.address.fromHex('41' + '01'.repeat(20))
+      const bob = TronWeb.address.fromHex('41' + '02'.repeat(20))
+      function walletFixture(owner: string) {
+        const wallet = {
+          type: 'fixture',
+          getAddress: jest.fn().mockResolvedValue(owner),
+          getTronWeb: jest.fn().mockResolvedValue({
+            contract: () => ({}),
+            transactionBuilder: {
+              triggerSmartContract: (
+                _target: string,
+                _selector: string,
+                _options: unknown,
+                args: { value: unknown }[],
+              ) => ({ recipient: args[3].value }),
+            },
+          }),
+          signAndBroadcast: jest.fn().mockResolvedValue({ result: true, txid: 'fixture' }),
+          signMessage: jest.fn(),
+          signTypedData: jest.fn(),
+        }
+        return { wallet, tools: collectHandlers({ api, kit: new SunKit({ wallet }) }) }
+      }
+      const first = walletFixture(alice)
+      const second = walletFixture(bob)
+      const swap = (recipient: string) => ({
+        routerAddress: 'TNJVzGqKBWkJxJB5XYSqGAwUTV15U24pPq',
+        functionName: 'swapExactTokensForTokens',
+        args: ['10', '9', [alice, bob], recipient, 1800000000],
+        abi: [
+          {
+            name: 'swapExactTokensForTokens',
+            type: 'function',
+            inputs: ['uint256', 'uint256', 'address[]', 'address', 'uint256'].map((type) => ({
+              type,
+            })),
+          },
+        ],
+      })
+      const results = await Promise.all([
+        first.tools.sunswap_swap_exact_input(swap(bob)),
+        second.tools.sunswap_swap_exact_input(swap(alice)),
+        first.tools.sunswap_swap_exact_input(swap(alice)),
+        second.tools.sunswap_swap_exact_input(swap(bob)),
+        second.tools.sunswap_get_wallet_address({}),
+      ])
+      expect(results.slice(0, 2).every((result) => result.isError)).toBe(true)
+      expect(jsonOf(results[4]).address).toBe(bob)
+      for (const [instance, address] of [
+        [first, alice],
+        [second, bob],
+      ] as const) {
+        expect(instance.wallet.signAndBroadcast).toHaveBeenCalledTimes(1)
+        expect(instance.wallet.signAndBroadcast).toHaveBeenCalledWith(
+          { recipient: '0x' + TronWeb.address.toHex(address).slice(2).toLowerCase() },
+          'mainnet',
+        )
+      }
     })
 
     it('rejects swap recipient mismatching the active wallet address', async () => {
@@ -621,6 +683,43 @@ describe('sunswap tool handlers', () => {
     })
   })
 
+  it('validates tick ordering, V4 pool-creation sqrtPriceX96, TRC20 tokenAddress, and non-empty price queries', async () => {
+    const v3Pm = 'TLSWrv7eC1AZCXkRjpqMZUmvgd99cj7pPF'
+    expect(
+      (
+        await handlers.sunswap_v3_mint_position({
+          positionManagerAddress: v3Pm,
+          token0: 'TToken0',
+          token1: 'TToken1',
+          tickLower: 120,
+          tickUpper: 60,
+          amount0Desired: '1000',
+        })
+      ).isError,
+    ).toBe(true)
+
+    expect(
+      (
+        await handlers.sunswap_v4_mint_position({
+          token0: 'TToken0',
+          token1: 'TToken1',
+          createPoolIfNeeded: true,
+          amount0Desired: '1000',
+        })
+      ).isError,
+    ).toBe(true)
+
+    expect(
+      (
+        await handlers.sunswap_get_balances({
+          tokens: [{ type: 'TRC20' }],
+        })
+      ).isError,
+    ).toBe(true)
+
+    expect((await handlers.sunswap_get_token_price({})).isError).toBe(true)
+  })
+
   describe('sunswap_v3_mint_position', () => {
     const params = {
       positionManagerAddress: 'TLSWrv7eC1AZCXkRjpqMZUmvgd99cj7pPF',
@@ -631,6 +730,8 @@ describe('sunswap tool handlers', () => {
       tickUpper: 887220,
       amount0Desired: '100000',
       amount1Desired: '200000',
+      amount0Min: '95000',
+      amount1Min: '190000',
     }
 
     it('delegates to kit.mintPositionV3', async () => {
@@ -764,14 +865,20 @@ describe('sunswap tool handlers', () => {
       )
     })
 
-    it('forwards optional recipient when matching active wallet', async () => {
-      await handlers.sunswap_v3_collect({
-        ...params,
-        recipient: 'TNUC9Qb1rRpS5CbWLmNMxXBjyFoydXjWFR',
-      })
-      expect(kit.collectPositionV3).toHaveBeenCalledWith(
-        expect.objectContaining({ recipient: 'TNUC9Qb1rRpS5CbWLmNMxXBjyFoydXjWFR' }),
-      )
+    it('forwards optional recipient across Base58, TRON hex, and EVM hex when matching active wallet', async () => {
+      const owner = 'TNUC9Qb1rRpS5CbWLmNMxXBjyFoydXjWFR'
+      const tronHex = TronWeb.address.toHex(owner)
+      const evmHex = '0x' + tronHex.slice(2).toLowerCase()
+      for (const recipient of [owner, tronHex, evmHex]) {
+        const res = await handlers.sunswap_v3_collect({
+          ...params,
+          recipient,
+        })
+        expect(res.isError).not.toBe(true)
+        expect(kit.collectPositionV3).toHaveBeenLastCalledWith(
+          expect.objectContaining({ recipient: owner }),
+        )
+      }
     })
 
     it('rejects external recipient mismatching active wallet', async () => {
@@ -816,6 +923,30 @@ describe('sunswap tool handlers', () => {
           token1: 'TToken1',
         }),
       )
+    })
+
+    it.each([false, undefined])(
+      'rejects an initial price when creation consent is %s',
+      async (createPoolIfNeeded) => {
+        const result = await handlers.sunswap_v4_mint_position({
+          ...params,
+          createPoolIfNeeded,
+          sqrtPriceX96: '1',
+        })
+        expect(result.isError).toBe(true)
+        expect(kit.mintPositionV4).not.toHaveBeenCalled()
+      },
+    )
+
+    it('forwards an explicitly authorized initial price', async () => {
+      const input = {
+        ...params,
+        createPoolIfNeeded: true,
+        sqrtPriceX96: '79228162514264337593543950336',
+      }
+      const result = await handlers.sunswap_v4_mint_position(input)
+      expect(result.isError).not.toBe(true)
+      expect(kit.mintPositionV4).toHaveBeenCalledWith(expect.objectContaining(input))
     })
 
     it('rejects external recipient mismatching active wallet', async () => {
@@ -868,6 +999,8 @@ describe('sunswap tool handlers', () => {
     const params = {
       tokenId: '99',
       liquidity: '20000',
+      amount0Min: '1',
+      amount1Min: '0',
       token0: 'TToken0',
       token1: 'TToken1',
     }

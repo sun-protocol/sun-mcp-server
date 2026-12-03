@@ -2,6 +2,7 @@ import { z } from 'zod'
 import {
   defineSunswapTool,
   optionalDeadlineParam,
+  optionalUnsignedIntParam,
   optionalV4SlippageParam,
   v4NetworkParam,
   WRITE_ANNOTATIONS,
@@ -14,21 +15,24 @@ export function createV4Tools({ kit }: SunswapToolsDeps) {
     defineSunswapTool({
       name: 'sunswap_v4_mint_position',
       description:
-        "Mint a new SUNSWAP V4 concentrated liquidity position. Uses Permit2 for token authorization. If pool doesn't exist, provide sqrtPriceX96 to auto-create. Supports auto-compute: if tickLower/tickUpper are omitted, defaults to ±100*tickSpacing from current tick; if only one amount is provided, calculates the other.",
+        'Mint a new SUNSWAP V4 concentrated liquidity position. Uses Permit2 for token authorization. To initialize a missing pool, set createPoolIfNeeded to true and provide sqrtPriceX96. Supports auto-compute: if tickLower/tickUpper are omitted, defaults to ±100*tickSpacing from current tick; if only one amount is provided, calculates the other.',
       inputSchema: {
         network: v4NetworkParam(),
         token0: z.string().describe('Token0 contract address (base58).'),
         token1: z.string().describe('Token1 contract address (base58).'),
         fee: z
           .number()
+          .int()
           .optional()
           .describe('Pool fee tier (100, 500, 3000, 10000). Defaults to 500.'),
         tickLower: z
           .number()
+          .int()
           .optional()
           .describe('Lower tick. If omitted, auto-set to currentTick - 100*tickSpacing.'),
         tickUpper: z
           .number()
+          .int()
           .optional()
           .describe('Upper tick. If omitted, auto-set to currentTick + 100*tickSpacing.'),
         amount0Desired: z
@@ -57,7 +61,20 @@ export function createV4Tools({ kit }: SunswapToolsDeps) {
       annotations: WRITE_ANNOTATIONS('SUNSwap V4 Mint Position'),
       errorPrefix: 'Error minting V4 position',
       execute: async (input) => {
-        const recipient = await resolveAndValidateOptionalRecipient(input.recipient)
+        if (input.sqrtPriceX96 !== undefined && input.createPoolIfNeeded !== true) {
+          throw new Error('Pool initialization with sqrtPriceX96 requires createPoolIfNeeded=true.')
+        }
+        if (input.createPoolIfNeeded === true && !input.sqrtPriceX96?.trim()) {
+          throw new Error('createPoolIfNeeded=true requires a non-empty sqrtPriceX96.')
+        }
+        if (
+          input.tickLower !== undefined &&
+          input.tickUpper !== undefined &&
+          input.tickLower >= input.tickUpper
+        ) {
+          throw new Error('tickLower must be strictly less than tickUpper.')
+        }
+        const recipient = await resolveAndValidateOptionalRecipient(kit.wallet, input.recipient)
         return kit.mintPositionV4({ ...input, recipient })
       },
     }),
@@ -75,7 +92,7 @@ export function createV4Tools({ kit }: SunswapToolsDeps) {
         token1: z
           .string()
           .describe('Token1 contract address (base58). Required for authorization.'),
-        fee: z.number().optional().describe('Pool fee tier for lookup. Defaults to 500.'),
+        fee: z.number().int().optional().describe('Pool fee tier for lookup. Defaults to 500.'),
         amount0Desired: z
           .string()
           .optional()
@@ -102,15 +119,13 @@ export function createV4Tools({ kit }: SunswapToolsDeps) {
         liquidity: z.string().describe('Amount of liquidity to burn (raw units).'),
         token0: z.string().describe('Token0 contract address (base58). Required for pool lookup.'),
         token1: z.string().describe('Token1 contract address (base58). Required for pool lookup.'),
-        fee: z.number().optional().describe('Pool fee tier for lookup. Defaults to 500.'),
-        amount0Min: z
-          .string()
-          .optional()
-          .describe('Minimum token0 to receive. Defaults to 0 with slippage applied.'),
-        amount1Min: z
-          .string()
-          .optional()
-          .describe('Minimum token1 to receive. Defaults to 0 with slippage applied.'),
+        fee: z.number().int().optional().describe('Pool fee tier for lookup. Defaults to 500.'),
+        amount0Min: optionalUnsignedIntParam(
+          'Minimum token0 to receive. Defaults to 0 with slippage applied.',
+        ),
+        amount1Min: optionalUnsignedIntParam(
+          'Minimum token1 to receive. Defaults to 0 with slippage applied.',
+        ),
         slippage: optionalV4SlippageParam(),
         deadline: optionalDeadlineParam(),
       },
@@ -134,7 +149,11 @@ export function createV4Tools({ kit }: SunswapToolsDeps) {
           .string()
           .optional()
           .describe('Token1 contract address (base58). Optional, can be read from position.'),
-        fee: z.number().optional().describe('Pool fee tier. Optional, can be read from position.'),
+        fee: z
+          .number()
+          .int()
+          .optional()
+          .describe('Pool fee tier. Optional, can be read from position.'),
         deadline: optionalDeadlineParam(),
       },
       annotations: WRITE_ANNOTATIONS('SUNSwap V4 Collect Fees'),

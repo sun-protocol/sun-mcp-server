@@ -7,8 +7,6 @@ import http from 'http'
 import type { AddressInfo } from 'net'
 import { executeApiCall } from '../../src/apiClient'
 
-jest.mock('../../src/wallet', () => ({ getWalletAddress: jest.fn() }))
-
 const contractAddress = 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t'
 const uint256Max = '115792089237316195423570985008687907853269984665640564039457584007913129639935'
 

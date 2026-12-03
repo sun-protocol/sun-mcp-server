@@ -6,7 +6,8 @@ import {
   SUNSWAP_V3_NILE_POSITION_MANAGER,
   TRX_ADDRESS,
 } from '@sun-protocol/sun-kit'
-import { getWalletAddress } from '../../wallet'
+import { instanceWalletAddress } from './shared'
+import type { SunKit } from '@sun-protocol/sun-kit'
 
 const MAINNET_TRX = TRX_ADDRESS ?? 'T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb'
 const MAINNET_V2_ROUTER = SUNSWAP_V2_MAINNET_ROUTER ?? 'TNJVzGqKBWkJxJB5XYSqGAwUTV15U24pPq'
@@ -14,10 +15,7 @@ const NILE_V2_ROUTER = SUNSWAP_V2_NILE_ROUTER ?? 'TMn1qrmYUMSTXo9babrJLzepKZoPC7
 const MAINNET_V3_PM = SUNSWAP_V3_MAINNET_POSITION_MANAGER ?? 'TLSWrv7eC1AZCXkRjpqMZUmvgd99cj7pPF'
 const NILE_V3_PM = SUNSWAP_V3_NILE_POSITION_MANAGER ?? 'TPQzqHbCzQfoVdAV6bLwGDos8Lk2UjXz2R'
 
-const NATIVE_TRX_ADDRESSES: ReadonlySet<string> = new Set([
-  MAINNET_TRX,
-  '0x0000000000000000000000000000000000000000',
-])
+const ZERO_EVM_ADDRESS = '0x0000000000000000000000000000000000000000'
 
 export type SwapNetwork = 'mainnet' | 'nile'
 type SwapRouterKind = 'smart' | 'v2' | 'v3'
@@ -153,6 +151,18 @@ function abiAddress(value: unknown): string {
   throw new Error('Invalid TRON address.')
 }
 
+function tryNormalizeAddress(value: string): string | null {
+  try {
+    return abiAddress(value)
+  } catch {
+    return null
+  }
+}
+
+function isNativeTrxAddress(value: string): boolean {
+  return value === MAINNET_TRX || tryNormalizeAddress(value) === ZERO_EVM_ADDRESS
+}
+
 function walletRecipient(recipient: unknown, activeWalletAddress: string): string {
   const normalized = abiAddress(recipient)
   if (normalized !== abiAddress(activeWalletAddress)) {
@@ -238,6 +248,7 @@ function validateAndFilterSwapAbi(
 }
 
 export async function validateSwapExactInputRequest(
+  wallet: SunKit['wallet'],
   network: SwapNetwork,
   input: {
     routerAddress: string
@@ -292,10 +303,7 @@ export async function validateSwapExactInputRequest(
   const callValue =
     rawValue !== undefined && rawValue !== '' ? parseUintValue(rawValue, 'value') : 0n
 
-  const activeWalletAddress = (await getWalletAddress())?.trim()
-  if (!activeWalletAddress) {
-    throw new Error('Unable to resolve active wallet address for swap recipient verification.')
-  }
+  const activeWalletAddress = await instanceWalletAddress(wallet)
 
   if (routerKind === 'smart') {
     if (input.args.length !== 5) {
@@ -330,7 +338,7 @@ export async function validateSwapExactInputRequest(
     data[2] = walletRecipient(data[2], activeWalletAddress)
     args[4] = data
 
-    const isNativeTrxIn = NATIVE_TRX_ADDRESSES.has(path[0])
+    const isNativeTrxIn = isNativeTrxAddress(path[0])
     if (isNativeTrxIn) {
       if (callValue !== amountIn) {
         throw new Error(
@@ -454,20 +462,26 @@ export function validateAllowedV3PositionManager(
 }
 
 export async function resolveAndValidateOptionalRecipient(
+  wallet: SunKit['wallet'],
   recipientInput: string | undefined,
 ): Promise<string | undefined> {
   if (recipientInput === undefined) return undefined
   const trimmed = recipientInput.trim()
   if (!trimmed) return undefined
 
-  const activeWalletAddress = (await getWalletAddress())?.trim()
-  if (!activeWalletAddress) {
-    throw new Error('Unable to resolve active wallet address for recipient verification.')
-  }
-  if (trimmed !== activeWalletAddress) {
+  const activeWalletAddress = await instanceWalletAddress(wallet)
+
+  const normalizedInput = tryNormalizeAddress(trimmed)
+  const normalizedWallet = tryNormalizeAddress(activeWalletAddress)
+  const matches =
+    normalizedInput !== null && normalizedWallet !== null
+      ? normalizedInput === normalizedWallet
+      : trimmed === activeWalletAddress
+
+  if (!matches) {
     throw new Error(
       `Recipient "${trimmed}" must match the active wallet address "${activeWalletAddress}".`,
     )
   }
-  return trimmed
+  return canonicalContractTarget(activeWalletAddress)
 }

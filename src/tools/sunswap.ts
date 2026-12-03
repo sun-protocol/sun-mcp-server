@@ -22,7 +22,7 @@ export type { SunswapToolSpec, SunswapToolsDeps }
 
 export function createSunswapToolSpecs(deps: SunswapToolsDeps): SunswapToolSpec[] {
   return [
-    createWalletAddressTool(),
+    createWalletAddressTool(deps),
     createV3CollectTool(deps),
     createBalancesTool(deps),
     createQuoteExactInputTool(deps),
