@@ -4,18 +4,6 @@
  * MCP response shape (including error paths).
  */
 
-jest.mock('@scure/bip39', () => ({
-  mnemonicToSeedSync: jest.fn(),
-  generateMnemonic: jest.fn(),
-  validateMnemonic: jest.fn(),
-}))
-
-jest.mock('@scure/bip39/wordlists/english.js', () => ({ wordlist: [] }))
-
-jest.mock('@scure/bip32', () => ({
-  HDKey: class HDKeyMock {},
-}))
-
 // Keep the installed package's module ID consistent across test files.
 jest.mock('@bankofai/agent-wallet', () => ({
   resolveWalletProvider: jest.fn(() => ({})),

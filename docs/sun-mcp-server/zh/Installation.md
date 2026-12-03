@@ -130,19 +130,19 @@ npm run dev
 
 ```bash
 # V2 添加流动性测试
-npm run script:test-add-liquidity
+npm run smoke -- v2-add
 
 # V2 移除流动性测试
-npm run script:test-remove-liquidity
+npm run smoke -- v2-remove
 
 # V3 铸造仓位测试（自动 ticks + 单边输入）
-npm run script:test-v3-mint
+npm run smoke -- v3-mint
 
 # V3 减少流动性测试（自动 amountMin）
-npm run script:test-v3-decrease
+npm run smoke -- v3-decrease
 
 # V3 领取手续费测试
-npm run script:test-v3-collect
+npm run smoke -- v3-collect
 ```
 
 ## 单元测试

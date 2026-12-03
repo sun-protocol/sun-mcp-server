@@ -5,7 +5,22 @@ export type {
   McpToolDefinition,
   ProcessedOpenAPI,
   RegisterToolFn,
+  ToolAnnotations,
 } from './types'
+export {
+  loadConfig,
+  resetConfigCache,
+  type AppConfig,
+  type LoadConfigOptions,
+  type SpecConfig,
+  type TransportMode,
+} from './config'
+export {
+  createMcpServer,
+  startServer,
+  type RunningServer,
+  type ServerPolicyOptions,
+} from './server'
 export {
   getValueWithPriority,
   parseOptionalBooleanEnv,

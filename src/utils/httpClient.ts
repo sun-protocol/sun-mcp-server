@@ -1,5 +1,3 @@
-import { Readable } from 'node:stream'
-import fetch, { type Response } from 'node-fetch'
 import { safeUrlForLogging } from './logging'
 
 const DEFAULT_FETCH_TIMEOUT_MS = 10000
@@ -82,9 +80,7 @@ function validateRemoteUrl(rawUrl: string): URL {
 }
 
 /**
- * Fetches content from an HTTP URL
- * @param url The URL to fetch content from
- * @returns The content as a string
+ * Fetches content from an HTTP URL using Node's built-in fetch.
  */
 export async function fetchFromUrl(url: string): Promise<string> {
   let timeout: NodeJS.Timeout | undefined
@@ -101,8 +97,12 @@ export async function fetchFromUrl(url: string): Promise<string> {
     for (let hops = 0; ; hops++) {
       activeRequest = new AbortController()
       let response: Response | undefined
+      let bodyConsumed = false
       try {
-        response = await fetch(currentUrl, { signal: activeRequest.signal, redirect: 'manual' })
+        response = await globalThis.fetch(currentUrl, {
+          signal: activeRequest.signal,
+          redirect: 'manual',
+        })
         if (REDIRECT_STATUS_CODES.has(response.status)) {
           if (hops >= MAX_REDIRECT_HOPS) {
             throw new Error(`Too many HTTP redirects (max ${MAX_REDIRECT_HOPS})`)
@@ -119,15 +119,17 @@ export async function fetchFromUrl(url: string): Promise<string> {
         }
 
         const content = await response.text()
+        bodyConsumed = true
         if (content.length > maxBytes) {
           throw new Error(`Response too large: ${content.length} bytes (max ${maxBytes})`)
         }
         console.error(`Successfully fetched ${content.length} bytes from ${safeUrl}`)
         return content
       } finally {
-        // node-fetch v2 pipes the socket into a separate response stream.
         activeRequest.abort()
-        if (response?.body instanceof Readable) response.body.destroy()
+        if (!bodyConsumed && response?.body) {
+          await response.body.cancel().catch(() => undefined)
+        }
       }
     }
   } catch (error) {
@@ -139,11 +141,6 @@ export async function fetchFromUrl(url: string): Promise<string> {
   }
 }
 
-/**
- * Checks if a string is an HTTP or HTTPS URL
- * @param urlOrPath String to check
- * @returns True if the string is an HTTP(S) URL, false otherwise
- */
 export function isHttpUrl(urlOrPath: string): boolean {
   return urlOrPath.startsWith('http://') || urlOrPath.startsWith('https://')
 }

@@ -1,76 +1,63 @@
 'use strict'
 
+const fs = require('node:fs')
 const http = require('node:http')
-const { LATEST_PROTOCOL_VERSION } = require('@modelcontextprotocol/sdk/types.js')
-const { normalizeMcpPath } = require('../dist/utils/mcpPath.js')
-
-let resolveHealthcheckTarget
+const path = require('node:path')
+let getConfigPaths
 try {
-  ;({ resolveHealthcheckTarget } = require('../dist/utils/healthcheckProbe.js'))
+  ;({ getConfigPaths } = require('../dist/utils/packagePaths.js'))
 } catch {
-  ;({ resolveHealthcheckTarget } = require('../src/utils/healthcheckProbe'))
+  ;({ getConfigPaths } = require('../src/utils/packagePaths'))
 }
 
-const host = '127.0.0.1'
-const HEALTHCHECK_ID = 'healthcheck'
-const MAX_RESPONSE_BYTES = 64 * 1024
+const HEALTHCHECK_HOST = '127.0.0.1'
+const HEALTHCHECK_PATH = '/healthz'
+const MAX_RESPONSE_BYTES = 4 * 1024
 
-function createHealthcheckBody() {
-  return JSON.stringify({
-    jsonrpc: '2.0',
-    id: HEALTHCHECK_ID,
-    method: 'initialize',
-    params: {
-      protocolVersion: LATEST_PROTOCOL_VERSION,
-      capabilities: {},
-      clientInfo: {
-        name: 'docker-healthcheck',
-        version: '1.0.0',
-      },
-    },
-  })
+function resolveHealthcheckTarget(options = {}) {
+  const env = options.env ?? process.env
+  const cwd = options.cwd ?? process.cwd()
+
+  const envPort = env.MCP_SERVER_PORT ? Number.parseInt(env.MCP_SERVER_PORT, 10) : undefined
+  if (envPort !== undefined && Number.isInteger(envPort) && envPort > 0) {
+    return { port: envPort, path: HEALTHCHECK_PATH }
+  }
+
+  const candidates = env.CONFIG_FILE ? [path.resolve(cwd, env.CONFIG_FILE)] : getConfigPaths(cwd)
+  for (const configPath of candidates) {
+    try {
+      if (!fs.existsSync(configPath)) continue
+      const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8'))
+      if (
+        parsed &&
+        typeof parsed === 'object' &&
+        !Array.isArray(parsed) &&
+        typeof parsed.port === 'number' &&
+        Number.isInteger(parsed.port) &&
+        parsed.port > 0
+      ) {
+        return { port: parsed.port, path: HEALTHCHECK_PATH }
+      }
+    } catch {
+      // ignore unreadable or invalid config candidate
+    }
+  }
+
+  return { port: 8080, path: HEALTHCHECK_PATH }
 }
 
 function isValidHealthcheckResponse(statusCode, responseBody) {
   if (statusCode !== 200) return false
-
   try {
     const payload = JSON.parse(responseBody)
-    return (
-      payload?.jsonrpc === '2.0' &&
-      payload?.id === HEALTHCHECK_ID &&
-      payload?.result?.protocolVersion === LATEST_PROTOCOL_VERSION &&
-      typeof payload?.result?.serverInfo?.name === 'string' &&
-      typeof payload?.result?.serverInfo?.version === 'string'
-    )
+    return payload?.status === 'ok'
   } catch {
     return false
   }
 }
 
-function createHealthcheckHeaders(body, rawAuthToken = process.env.MCP_AUTH_TOKEN) {
-  const firstToken = String(rawAuthToken || '')
-    .split(',')
-    .map((item) => item.trim())
-    .find(Boolean)
-
-  return {
-    Accept: 'application/json, text/event-stream',
-    'Content-Type': 'application/json',
-    'Content-Length': Buffer.byteLength(body),
-    ...(firstToken ? { Authorization: `Bearer ${firstToken}` } : {}),
-  }
-}
-
-function runHealthcheck(exit = process.exit, targetOptions = { containerPid: 1 }) {
-  let target
-  try {
-    target = resolveHealthcheckTarget(targetOptions)
-  } catch {
-    exit(1)
-    return
-  }
-  const body = createHealthcheckBody()
+function runHealthcheck(exit = process.exit, targetOptions = {}) {
+  const target = resolveHealthcheckTarget(targetOptions)
   let settled = false
   const finish = (healthy) => {
     if (settled) return
@@ -80,12 +67,12 @@ function runHealthcheck(exit = process.exit, targetOptions = { containerPid: 1 }
 
   const request = http.request(
     {
-      host,
+      host: HEALTHCHECK_HOST,
       port: target.port,
-      path: normalizeMcpPath(target.mcpPath),
-      method: 'POST',
+      path: target.path,
+      method: 'GET',
       timeout: 4000,
-      headers: createHealthcheckHeaders(body, target.authToken ?? ''),
+      headers: { Accept: 'application/json' },
     },
     (response) => {
       const chunks = []
@@ -112,13 +99,11 @@ function runHealthcheck(exit = process.exit, targetOptions = { containerPid: 1 }
 
   request.on('timeout', () => request.destroy(new Error('Healthcheck timed out')))
   request.on('error', () => finish(false))
-  request.end(body)
+  request.end()
 }
 
 module.exports = {
-  HEALTHCHECK_ID,
-  createHealthcheckBody,
-  createHealthcheckHeaders,
+  HEALTHCHECK_PATH,
   isValidHealthcheckResponse,
   resolveHealthcheckTarget,
   runHealthcheck,

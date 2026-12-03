@@ -1,0 +1,112 @@
+import { z } from 'zod'
+import type { SunAPI, SunKit } from '@sun-protocol/sun-kit'
+import type { RegisterToolFn, ToolAnnotations } from '../../types'
+
+export interface SunswapToolsDeps {
+  api: SunAPI
+  kit: SunKit
+}
+
+export interface SunswapToolSpec<T extends z.ZodRawShape = z.ZodRawShape> {
+  name: string
+  description: string
+  inputSchema: T
+  annotations: ToolAnnotations
+  errorPrefix?: string
+  serialize?: (result: unknown) => string
+  execute: (args: z.infer<z.ZodObject<T>>) => Promise<unknown>
+}
+
+export const READ_ONLY_ANNOTATIONS = (title: string, requiresWallet = false): ToolAnnotations => ({
+  title,
+  readOnlyHint: true,
+  ...(requiresWallet ? { requiresWallet: true } : {}),
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: true,
+})
+
+export const WRITE_ANNOTATIONS = (title: string): ToolAnnotations => ({
+  title,
+  readOnlyHint: false,
+  destructiveHint: true,
+  idempotentHint: false,
+  openWorldHint: true,
+})
+
+export const anyNetworkParam = (
+  description = 'TRON network: mainnet, nile, or shasta (default: mainnet)',
+) => z.string().optional().describe(description)
+
+export const swapNetworkParam = (
+  description = 'TRON network: mainnet or nile (defaults to the deployment network)',
+) => z.string().optional().describe(description)
+
+export const v4NetworkParam = () =>
+  z.string().optional().describe('TRON network: mainnet or nile (default: mainnet)')
+
+export const optionalAbiParam = (
+  description = 'Optional router ABI; if omitted, TronWeb will attempt to infer it.',
+) => z.array(z.any()).optional().describe(description)
+
+export const optionalDeadlineParam = (
+  description = 'Unix timestamp deadline. Defaults to now + 30 minutes.',
+) => z.union([z.string(), z.number()]).optional().describe(description)
+
+export const optionalV4SlippageParam = () =>
+  z.number().optional().describe('Slippage tolerance (e.g. 0.005 for 0.5%). Defaults to 0.05 (5%).')
+
+export function serializeContractResult(result: unknown): string {
+  return JSON.stringify(
+    { result },
+    (_key, value: unknown) => (typeof value === 'bigint' ? value.toString() : value),
+    2,
+  )
+}
+
+export function defineSunswapTool<T extends z.ZodRawShape>(
+  spec: SunswapToolSpec<T>,
+): SunswapToolSpec<z.ZodRawShape> {
+  return spec as unknown as SunswapToolSpec<z.ZodRawShape>
+}
+
+export function registerSunswapToolSpec(
+  registerTool: RegisterToolFn,
+  spec: SunswapToolSpec<z.ZodRawShape>,
+): void {
+  const serialize = spec.serialize ?? ((value: unknown) => JSON.stringify(value, null, 2))
+
+  registerTool(
+    spec.name,
+    {
+      description: spec.description,
+      inputSchema: spec.inputSchema,
+      annotations: spec.annotations,
+    },
+    async (args: any) => {
+      if (!spec.errorPrefix) {
+        const output = await spec.execute(args)
+        return {
+          content: [{ type: 'text', text: serialize(output) }],
+        }
+      }
+
+      try {
+        const output = await spec.execute(args)
+        return {
+          content: [{ type: 'text', text: serialize(output) }],
+        }
+      } catch (error) {
+        return {
+          content: [
+            {
+              type: 'text',
+              text: `${spec.errorPrefix}: ${error instanceof Error ? error.message : String(error)}`,
+            },
+          ],
+          isError: true,
+        }
+      }
+    },
+  )
+}

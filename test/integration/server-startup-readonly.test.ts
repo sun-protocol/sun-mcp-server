@@ -372,6 +372,19 @@ describe('server startup in read-only mode', () => {
     expect(notFoundResponse.writeHead).toHaveBeenCalledWith(404, {
       'Content-Type': 'application/json',
     })
+
+    const healthResponse = createResponse()
+    await requestHandler!(
+      { method: 'GET', url: '/healthz', headers: { host: '127.0.0.1:18080' } },
+      healthResponse,
+    )
+    expect(healthResponse.writeHead).toHaveBeenCalledWith(200, {
+      'Content-Type': 'application/json',
+      'Cache-Control': 'no-store',
+    })
+    expect(healthResponse.end).toHaveBeenCalledWith(JSON.stringify({ status: 'ok' }))
+    expect(registerSunswapTools).toHaveBeenCalledTimes(1)
+
     expect(McpServer).toHaveBeenCalledTimes(3)
     expect(StreamableHTTPServerTransport).toHaveBeenCalledTimes(3)
     expect(StreamableHTTPServerTransport).toHaveBeenNthCalledWith(1, {

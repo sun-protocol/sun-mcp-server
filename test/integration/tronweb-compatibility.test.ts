@@ -146,7 +146,7 @@ describe('TronWeb and API client HTTP compatibility', () => {
     })
   })
 
-  it('preserves API parameter mapping with real Axios', async () => {
+  it('preserves API parameter mapping with native fetch', async () => {
     const response = await executeApiCall(
       {
         method: 'get',

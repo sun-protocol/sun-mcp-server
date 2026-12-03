@@ -3,138 +3,55 @@
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
-const ts = require('typescript')
+const { z } = require('zod')
 
 const repositoryRoot = path.resolve(__dirname, '..')
 const openApiPath = path.join(repositoryRoot, 'specs/sunio-open-api.json')
-const customToolsPath = path.join(repositoryRoot, 'src/tools/sunswap.ts')
 const catalogPath = path.join(repositoryRoot, 'docs/sun-mcp-server/tool-catalog.json')
 const englishApiPath = path.join(repositoryRoot, 'docs/sun-mcp-server/API.md')
 const chineseApiPath = path.join(repositoryRoot, 'docs/sun-mcp-server/zh/API.md')
 const checkOnly = process.argv.includes('--check')
 
-function propertyName(node) {
-  if (!node) return undefined
-  if (ts.isIdentifier(node) || ts.isStringLiteral(node) || ts.isNumericLiteral(node)) {
-    return node.text
-  }
-  return undefined
-}
-
-function objectProperty(object, name) {
-  if (!object || !ts.isObjectLiteralExpression(object)) return undefined
-  return object.properties.find(
-    (property) => ts.isPropertyAssignment(property) && propertyName(property.name) === name,
-  )
-}
-
-function literalValue(node) {
-  if (!node) return undefined
-  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return node.text
-  if (node.kind === ts.SyntaxKind.TrueKeyword) return true
-  if (node.kind === ts.SyntaxKind.FalseKeyword) return false
-  if (ts.isNumericLiteral(node)) return Number(node.text)
-  return undefined
-}
-
-function findDescribeText(node) {
-  let current = node
-  while (ts.isCallExpression(current) && ts.isPropertyAccessExpression(current.expression)) {
-    if (current.expression.name.text === 'describe') {
-      const value = literalValue(current.arguments[0])
-      if (typeof value === 'string') return value
-    }
-    current = current.expression.expression
-  }
-  return ''
-}
-
-function hasTopLevelChainCall(node, method) {
-  let current = node
-  while (ts.isCallExpression(current) && ts.isPropertyAccessExpression(current.expression)) {
-    if (current.expression.name.text === method) return true
-    current = current.expression.expression
-  }
-  return false
-}
-
-function readAnnotations(definition) {
-  const property = objectProperty(definition, 'annotations')
-  const annotations = property && ts.isPropertyAssignment(property) ? property.initializer : undefined
-
-  function flag(name, fallback) {
-    const entry = objectProperty(annotations, name)
-    if (!entry || !ts.isPropertyAssignment(entry)) return fallback
-    const value = literalValue(entry.initializer)
-    return typeof value === 'boolean' ? value : fallback
-  }
-
-  return {
-    readOnlyHint: flag('readOnlyHint', false),
-    destructiveHint: flag('destructiveHint', false),
-    idempotentHint: flag('idempotentHint', false),
-    openWorldHint: flag('openWorldHint', false),
+function loadCreateSunswapToolSpecs() {
+  try {
+    require('ts-node').register({ transpileOnly: true })
+    return require(path.join(repositoryRoot, 'src/tools/sunswap')).createSunswapToolSpecs
+  } catch {
+    return require(path.join(repositoryRoot, 'dist/tools/sunswap')).createSunswapToolSpecs
   }
 }
 
 function parseCustomTools() {
-  const source = fs.readFileSync(customToolsPath, 'utf8')
-  const sourceFile = ts.createSourceFile(
-    customToolsPath,
-    source,
-    ts.ScriptTarget.Latest,
-    true,
-    ts.ScriptKind.TS,
-  )
-  const tools = []
+  const createSunswapToolSpecs = loadCreateSunswapToolSpecs()
+  const specs = createSunswapToolSpecs({ api: {}, kit: {} })
+  const tools = specs.map((spec) => {
+    const jsonSchema = z.toJSONSchema(z.object(spec.inputSchema || {}), {
+      target: 'draft-7',
+      unrepresentable: 'any',
+    })
+    const requiredSet = new Set(jsonSchema.required || [])
+    const properties = jsonSchema.properties || {}
 
-  function visit(node) {
-    if (
-      ts.isCallExpression(node) &&
-      ts.isIdentifier(node.expression) &&
-      node.expression.text === 'registerTool' &&
-      node.arguments.length >= 2
-    ) {
-      const name = literalValue(node.arguments[0])
-      const definition = node.arguments[1]
-      if (typeof name === 'string' && name.startsWith('sunswap_')) {
-        assert(ts.isObjectLiteralExpression(definition), `${name}: tool definition must be an object`)
-        const descriptionProperty = objectProperty(definition, 'description')
-        const schemaProperty = objectProperty(definition, 'inputSchema')
-        assert(
-          descriptionProperty && ts.isPropertyAssignment(descriptionProperty),
-          `${name}: missing description`,
-        )
-        assert(schemaProperty && ts.isPropertyAssignment(schemaProperty), `${name}: missing inputSchema`)
-        assert(
-          ts.isObjectLiteralExpression(schemaProperty.initializer),
-          `${name}: inputSchema must be an object`,
-        )
+    const parameters = Object.keys(spec.inputSchema || {}).map((name) => ({
+      name,
+      required: requiredSet.has(name),
+      description: properties[name]?.description || '',
+    }))
 
-        const parameters = schemaProperty.initializer.properties.map((parameter) => {
-          assert(ts.isPropertyAssignment(parameter), `${name}: unsupported schema property`)
-          const parameterName = propertyName(parameter.name)
-          assert(parameterName, `${name}: schema parameter must have a static name`)
-          return {
-            name: parameterName,
-            required: !hasTopLevelChainCall(parameter.initializer, 'optional'),
-            description: findDescribeText(parameter.initializer),
-          }
-        })
-
-        tools.push({
-          name,
-          description: literalValue(descriptionProperty.initializer) || '',
-          parameters,
-          annotations: readAnnotations(definition),
-          source: 'src/tools/sunswap.ts',
-        })
-      }
+    return {
+      name: spec.name,
+      description: spec.description || '',
+      parameters,
+      annotations: {
+        readOnlyHint: Boolean(spec.annotations?.readOnlyHint),
+        destructiveHint: Boolean(spec.annotations?.destructiveHint),
+        idempotentHint: Boolean(spec.annotations?.idempotentHint),
+        openWorldHint: Boolean(spec.annotations?.openWorldHint),
+      },
+      source: 'src/tools/sunswap.ts',
     }
-    ts.forEachChild(node, visit)
-  }
+  })
 
-  visit(sourceFile)
   assert.equal(tools.length, 16, 'expected exactly 16 custom SUNSWAP tools')
   assert.equal(new Set(tools.map((tool) => tool.name)).size, tools.length, 'duplicate custom tool')
   return tools
@@ -204,8 +121,7 @@ function escapeMarkdown(value) {
 }
 
 function riskLabel(annotations) {
-  const labels = []
-  labels.push(annotations.readOnlyHint ? 'read-only' : 'write')
+  const labels = [annotations.readOnlyHint ? 'read-only' : 'write']
   if (annotations.destructiveHint) labels.push('destructive')
   if (annotations.idempotentHint) labels.push('idempotent')
   if (annotations.openWorldHint) labels.push('open-world')
@@ -223,10 +139,9 @@ function renderParameterTable(parameters, language, includeLocation) {
   const alignment = labels.map(() => '---')
   const rows = parameters.map((parameter) => {
     const description = parameter.description || (language === 'zh' ? '未声明' : 'Not declared')
-    const defaultSuffix =
-      Object.prototype.hasOwnProperty.call(parameter, 'default')
-        ? `${description ? '; ' : ''}${language === 'zh' ? '默认值' : 'default'}: ${JSON.stringify(parameter.default)}`
-        : ''
+    const defaultSuffix = Object.prototype.hasOwnProperty.call(parameter, 'default')
+      ? `${description ? '; ' : ''}${language === 'zh' ? '默认值' : 'default'}: ${JSON.stringify(parameter.default)}`
+      : ''
     return [
       `\`${escapeMarkdown(parameter.name)}\``,
       ...(includeLocation ? [escapeMarkdown(parameter.in)] : []),

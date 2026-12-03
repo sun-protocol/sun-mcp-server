@@ -132,20 +132,20 @@ npm run dev
 ## Test Scripts
 
 ```bash
-# V2 add liquidity test
-npm run script:test-add-liquidity
+# V2 add liquidity smoke test
+npm run smoke -- v2-add
 
-# V2 remove liquidity test
-npm run script:test-remove-liquidity
+# V2 remove liquidity smoke test
+npm run smoke -- v2-remove
 
-# V3 mint position test (auto ticks + single-sided)
-npm run script:test-v3-mint
+# V3 mint position smoke test (auto ticks + single-sided)
+npm run smoke -- v3-mint
 
-# V3 decrease liquidity test (auto amountMin)
-npm run script:test-v3-decrease
+# V3 decrease liquidity smoke test (auto amountMin)
+npm run smoke -- v3-decrease
 
-# V3 collect fees test
-npm run script:test-v3-collect
+# V3 collect fees smoke test
+npm run smoke -- v3-collect
 ```
 
 ## Unit Tests

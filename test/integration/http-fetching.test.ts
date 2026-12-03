@@ -8,7 +8,6 @@ import os from 'os'
 import path from 'path'
 import fs from 'fs/promises'
 import { pathToFileURL } from 'url'
-import { PassThrough } from 'node:stream'
 
 describe('HTTP Fetching Tests (SUN.IO)', () => {
   const specUrl = 'https://fixtures.local/sunio-open-api.json'
@@ -256,24 +255,36 @@ describe('HTTP Fetching Tests (SUN.IO)', () => {
   })
 
   it('releases each redirect request and its unread body before fetching the next hop', async () => {
-    const firstBody = new PassThrough()
-    let firstSignal: AbortSignal
-    const mockFetch = jest.fn(async (url: string, options: { signal: AbortSignal }) => {
-      if (url === specUrl) {
-        firstSignal = options.signal
-        return { status: 302, headers: { get: () => '/next' }, body: firstBody }
-      }
-      expect(firstSignal.aborted).toBe(true)
-      expect(firstBody.destroyed).toBe(true)
-      expect(options.signal.aborted).toBe(false)
-      return { status: 200, ok: true, text: async () => 'spec' }
-    })
-    jest.dontMock('../../src/utils/httpClient')
-    jest.doMock('node-fetch', () => ({ __esModule: true, default: mockFetch }))
-    const { fetchFromUrl } = require('../../src/utils/httpClient')
+    const cancelFirstBody = jest.fn(async () => undefined)
+    let firstSignal!: AbortSignal
+    const fetchSpy = jest
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async (input: string | URL | Request, options?: RequestInit) => {
+        const url = String(input)
+        if (url === specUrl) {
+          firstSignal = options!.signal!
+          return {
+            status: 302,
+            ok: false,
+            headers: new Headers({ location: '/next' }),
+            body: { cancel: cancelFirstBody },
+          } as unknown as Response
+        }
+        expect(firstSignal.aborted).toBe(true)
+        expect(cancelFirstBody).toHaveBeenCalledTimes(1)
+        expect(options!.signal!.aborted).toBe(false)
+        return new Response('spec', { status: 200 })
+      })
 
-    await expect(fetchFromUrl(specUrl)).resolves.toBe('spec')
-    expect(mockFetch).toHaveBeenCalledTimes(2)
+    try {
+      jest.dontMock('../../src/utils/httpClient')
+      const { fetchFromUrl } = require('../../src/utils/httpClient')
+
+      await expect(fetchFromUrl(specUrl)).resolves.toBe('spec')
+      expect(fetchSpy).toHaveBeenCalledTimes(2)
+    } finally {
+      fetchSpy.mockRestore()
+    }
   })
 
   it.each([
@@ -281,51 +292,65 @@ describe('HTTP Fetching Tests (SUN.IO)', () => {
     [302, 'http://['],
     [503, null],
   ])('closes the rejected response (%s, %s)', async (status, location) => {
-    const body = new PassThrough()
-    const mockFetch = jest.fn(async (_url: string, _options: { signal: AbortSignal }) => ({
-      status,
-      ok: false,
-      headers: { get: () => location },
-      body,
-    }))
-    jest.dontMock('../../src/utils/httpClient')
-    jest.doMock('node-fetch', () => ({ __esModule: true, default: mockFetch }))
-    const { fetchFromUrl } = require('../../src/utils/httpClient')
+    const cancelBody = jest.fn(async () => undefined)
+    const fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(
+      async () =>
+        ({
+          status,
+          ok: false,
+          headers: { get: () => location },
+          body: { cancel: cancelBody },
+        }) as unknown as Response,
+    )
 
-    await expect(fetchFromUrl(specUrl)).rejects.toThrow('Remote fetch failed')
-    expect(mockFetch.mock.calls[0][1].signal.aborted).toBe(true)
-    expect(body.destroyed).toBe(true)
+    try {
+      jest.dontMock('../../src/utils/httpClient')
+      const { fetchFromUrl } = require('../../src/utils/httpClient')
+
+      await expect(fetchFromUrl(specUrl)).rejects.toThrow('Remote fetch failed')
+      expect((fetchSpy.mock.calls[0][1] as RequestInit).signal?.aborted).toBe(true)
+      expect(cancelBody).toHaveBeenCalledTimes(1)
+    } finally {
+      fetchSpy.mockRestore()
+    }
   })
 
   it('keeps one timeout for redirect headers and the final body', async () => {
     const previousTimeout = process.env.FETCH_TIMEOUT_MS
     process.env.FETCH_TIMEOUT_MS = '100'
     jest.useFakeTimers()
-    try {
-      const mockFetch = jest.fn(async (url: string, options: { signal: AbortSignal }) => {
-        if (url === specUrl) {
+    const fetchSpy = jest
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async (input: string | URL | Request, options?: RequestInit) => {
+        if (String(input) === specUrl) {
           await new Promise((resolve) => setTimeout(resolve, 70))
-          return { status: 307, headers: { get: () => '/next' }, body: new PassThrough() }
+          return {
+            status: 307,
+            ok: false,
+            headers: new Headers({ location: '/next' }),
+            body: { cancel: jest.fn(async () => undefined) },
+          } as unknown as Response
         }
         return {
           status: 200,
           ok: true,
           text: () =>
             new Promise((_resolve, reject) => {
-              options.signal.addEventListener('abort', () => reject(new Error('deadline')))
+              options?.signal?.addEventListener('abort', () => reject(new Error('deadline')))
             }),
-        }
+        } as unknown as Response
       })
+    try {
       jest.dontMock('../../src/utils/httpClient')
-      jest.doMock('node-fetch', () => ({ __esModule: true, default: mockFetch }))
       const { fetchFromUrl } = require('../../src/utils/httpClient')
       const result = expect(fetchFromUrl(specUrl)).rejects.toThrow('Remote fetch failed')
       await jest.advanceTimersByTimeAsync(99)
-      expect(mockFetch.mock.calls[1][1].signal.aborted).toBe(false)
+      expect((fetchSpy.mock.calls[1][1] as RequestInit).signal?.aborted).toBe(false)
       await jest.advanceTimersByTimeAsync(1)
-      expect(mockFetch.mock.calls[1][1].signal.aborted).toBe(true)
+      expect((fetchSpy.mock.calls[1][1] as RequestInit).signal?.aborted).toBe(true)
       await result
     } finally {
+      fetchSpy.mockRestore()
       jest.useRealTimers()
       if (previousTimeout === undefined) delete process.env.FETCH_TIMEOUT_MS
       else process.env.FETCH_TIMEOUT_MS = previousTimeout
@@ -333,36 +358,36 @@ describe('HTTP Fetching Tests (SUN.IO)', () => {
   })
 
   it('blocks HTTP redirects to private/loopback/IPv6-mapped hosts in fetchFromUrl', async () => {
-    const mockFetch = jest.fn(async (url: string) => {
-      if (url === 'https://public.example.com/openapi.json') {
-        return {
-          status: 302,
-          ok: false,
-          headers: {
-            get: (name: string) =>
-              name.toLowerCase() === 'location' ? 'http://[::ffff:127.0.0.1]:8080/secret' : null,
-          },
+    const fetchSpy = jest
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async (input: string | URL | Request) => {
+        const url = String(input)
+        if (url === 'https://public.example.com/openapi.json') {
+          return {
+            status: 302,
+            ok: false,
+            headers: new Headers({ location: 'http://[::ffff:127.0.0.1]:8080/secret' }),
+            body: { cancel: jest.fn(async () => undefined) },
+          } as unknown as Response
         }
-      }
-      throw new Error(`Should never fetch redirected target: ${url}`)
-    })
+        throw new Error(`Should never fetch redirected target: ${url}`)
+      })
 
-    jest.dontMock('../../src/utils/httpClient')
-    jest.doMock('node-fetch', () => ({
-      __esModule: true,
-      default: mockFetch,
-    }))
+    try {
+      jest.dontMock('../../src/utils/httpClient')
+      const { fetchFromUrl, isPrivateOrLocalHost } = require('../../src/utils/httpClient')
+      expect(isPrivateOrLocalHost('[::1]')).toBe(true)
+      expect(isPrivateOrLocalHost('[::ffff:7f00:1]')).toBe(true)
+      expect(isPrivateOrLocalHost('0.0.0.0')).toBe(true)
+      expect(isPrivateOrLocalHost('localhost.')).toBe(true)
 
-    const { fetchFromUrl, isPrivateOrLocalHost } = require('../../src/utils/httpClient')
-    expect(isPrivateOrLocalHost('[::1]')).toBe(true)
-    expect(isPrivateOrLocalHost('[::ffff:7f00:1]')).toBe(true)
-    expect(isPrivateOrLocalHost('0.0.0.0')).toBe(true)
-    expect(isPrivateOrLocalHost('localhost.')).toBe(true)
-
-    await expect(fetchFromUrl('https://public.example.com/openapi.json')).rejects.toThrow(
-      'Remote fetch failed',
-    )
-    expect(mockFetch).toHaveBeenCalledTimes(1)
+      await expect(fetchFromUrl('https://public.example.com/openapi.json')).rejects.toThrow(
+        'Remote fetch failed',
+      )
+      expect(fetchSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      fetchSpy.mockRestore()
+    }
   })
 
   it('blocks a local root OpenAPI spec from reading local files via an indirect remote HTTP fragment', async () => {

@@ -1,10 +1,8 @@
-import axios, { AxiosRequestConfig, AxiosResponse } from 'axios'
 import { executeApiCall } from '../../src/apiClient'
 import { testConfig } from '../fixtures/test-config'
 import { createTestApiCallDetails } from '../utils/testTypes'
 import { config } from '../../src/config'
 
-jest.mock('axios')
 jest.mock('../../src/config', () => ({
   config: {
     apiKey: 'test-api-key',
@@ -16,20 +14,27 @@ jest.mock('../../src/config', () => ({
   },
 }))
 
+function jsonResponse(status: number, body?: unknown): Response {
+  return new Response(body !== undefined ? JSON.stringify(body) : null, {
+    status,
+    headers: { 'content-type': 'application/json' },
+  })
+}
+
 describe('API Client Integration Tests (SUN.IO)', () => {
+  let fetchSpy: jest.SpyInstance
+
   beforeEach(() => {
     jest.clearAllMocks()
+    fetchSpy = jest.spyOn(globalThis, 'fetch')
+  })
+
+  afterEach(() => {
+    fetchSpy.mockRestore()
   })
 
   it('handles successful GET price requests', async () => {
-    const mockResponse: Partial<AxiosResponse> = {
-      status: 200,
-      data: testConfig.mockResponses.getPrice,
-      headers: { 'content-type': 'application/json' },
-    }
-    ;(axios as jest.MockedFunction<typeof axios>).mockResolvedValueOnce(
-      mockResponse as AxiosResponse,
-    )
+    fetchSpy.mockResolvedValueOnce(jsonResponse(200, testConfig.mockResponses.getPrice))
 
     const apiCallDetails = createTestApiCallDetails({
       method: 'GET',
@@ -44,24 +49,20 @@ describe('API Client Integration Tests (SUN.IO)', () => {
     expect(result.success).toBe(true)
     expect(result.statusCode).toBe(200)
     expect(result.data).toEqual(testConfig.mockResponses.getPrice)
-    expect(axios).toHaveBeenCalledWith(
+    expect(fetchSpy).toHaveBeenCalledWith(
+      expect.stringContaining(`${testConfig.baseUrl}/apiv2/price?symbol=SUN%2CTRX`),
       expect.objectContaining({
         method: 'GET',
-        url: expect.stringContaining(`${testConfig.baseUrl}/apiv2/price`),
-        headers: expect.any(Object),
+        headers: expect.objectContaining({
+          'X-Test-Header': 'test-value',
+          'X-MCP': '1',
+        }),
       }),
     )
   })
 
   it('handles successful GET pools requests', async () => {
-    const mockResponse: Partial<AxiosResponse> = {
-      status: 200,
-      data: testConfig.mockResponses.getPools,
-      headers: { 'content-type': 'application/json' },
-    }
-    ;(axios as jest.MockedFunction<typeof axios>).mockResolvedValueOnce(
-      mockResponse as AxiosResponse,
-    )
+    fetchSpy.mockResolvedValueOnce(jsonResponse(200, testConfig.mockResponses.getPools))
 
     const apiCallDetails = createTestApiCallDetails({
       method: 'GET',
@@ -76,18 +77,11 @@ describe('API Client Integration Tests (SUN.IO)', () => {
     expect(result.success).toBe(true)
     expect(result.statusCode).toBe(200)
     expect(result.data).toEqual(testConfig.mockResponses.getPools)
-    expect(axios).toHaveBeenCalled()
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
   })
 
   it('handles API error responses', async () => {
-    const mockResponse: Partial<AxiosResponse> = {
-      status: 404,
-      data: { error: 'Pool not found' },
-      headers: { 'content-type': 'application/json' },
-    }
-    ;(axios as jest.MockedFunction<typeof axios>).mockResolvedValueOnce(
-      mockResponse as AxiosResponse,
-    )
+    fetchSpy.mockResolvedValueOnce(jsonResponse(404, { error: 'Pool not found' }))
 
     const apiCallDetails = createTestApiCallDetails({
       method: 'GET',
@@ -103,25 +97,32 @@ describe('API Client Integration Tests (SUN.IO)', () => {
     expect(result.data).toEqual({ error: 'Pool not found' })
   })
 
-  it('rejects non-object parameters', async () => {
+  it('rejects non-object parameters and schema-invalid parameter values via Zod', async () => {
     const apiCallDetails = createTestApiCallDetails({
       method: 'GET',
-      pathTemplate: '/apiv2/price',
+      pathTemplate: '/apiv2/pools',
       serverUrl: testConfig.baseUrl,
-      operationId: 'getPrice',
+      operationId: 'getPools',
+      parameters: [
+        {
+          name: 'protocol',
+          in: 'query',
+          required: false,
+          schema: { type: 'string', enum: ['V2', 'V3', 'V4'] },
+        } as any,
+      ],
     })
 
-    const resultNull = await executeApiCall(apiCallDetails, null as any)
-    expect(resultNull.success).toBe(false)
-    expect(resultNull.error).toContain('Invalid input: expected an object')
+    for (const invalidContainer of [null, [], 'string']) {
+      const res = await executeApiCall(apiCallDetails, invalidContainer as any)
+      expect(res.success).toBe(false)
+      expect(res.error).toContain('Invalid input: expected an object')
+    }
 
-    const resultArray = await executeApiCall(apiCallDetails, [] as any)
-    expect(resultArray.success).toBe(false)
-    expect(resultArray.error).toContain('Invalid input: expected an object')
-
-    const resultString = await executeApiCall(apiCallDetails, 'string' as any)
-    expect(resultString.success).toBe(false)
-    expect(resultString.error).toContain('Invalid input: expected an object')
+    const enumResult = await executeApiCall(apiCallDetails, { protocol: 'INVALID_PROTO' })
+    expect(enumResult.success).toBe(false)
+    expect(enumResult.statusCode).toBe(400)
+    expect(fetchSpy).not.toHaveBeenCalled()
   })
 
   it('does not expose query, URL, header, or exception credentials in logs', async () => {
@@ -135,7 +136,7 @@ describe('API Client Integration Tests (SUN.IO)', () => {
       security: 'security-query-fixture',
     }
     ;(config.securityCredentials as Record<string, string>).QueryCredential = secrets.security
-    ;(axios as jest.MockedFunction<typeof axios>).mockRejectedValueOnce(
+    fetchSpy.mockRejectedValueOnce(
       Object.assign(new Error(`request failed: ${Object.values(secrets).join(' ')}`), {
         code: 'ERR_NETWORK',
       }),
@@ -165,18 +166,19 @@ describe('API Client Integration Tests (SUN.IO)', () => {
       access_token: secrets.query,
       'X-Key': secrets.xKey,
     })
-    const requestConfig = (axios as jest.MockedFunction<typeof axios>).mock.calls[0][0] as
-      AxiosRequestConfig | undefined
+
+    const [calledUrl, requestInit] = fetchSpy.mock.calls[0] as [string, RequestInit]
+    const parsedCalledUrl = new URL(calledUrl)
     const capturedLogs = JSON.stringify((console.error as jest.Mock).mock.calls)
 
-    expect(requestConfig?.params).toMatchObject({
-      access_token: secrets.query,
-      credential: secrets.security,
-    })
-    expect(requestConfig?.headers).toMatchObject({
+    expect(parsedCalledUrl.searchParams.get('access_token')).toBe(secrets.query)
+    expect(parsedCalledUrl.searchParams.get('credential')).toBe(secrets.security)
+    expect(parsedCalledUrl.searchParams.get('signature')).toBe(secrets.signedUrl)
+    expect(requestInit.headers).toMatchObject({
       'X-Key': secrets.xKey,
       'X-Secret': secrets.xSecret,
       'Private-Key': secrets.privateKey,
+      Authorization: `Basic ${Buffer.from(`user:${secrets.urlPassword}`).toString('base64')}`,
     })
     expect(result.error).toBe('Network or request setup error')
     for (const secret of Object.values(secrets)) {
@@ -217,7 +219,7 @@ describe('API Client Integration Tests (SUN.IO)', () => {
 
       expect(result.success).toBe(false)
       expect(result.statusCode).toBe(400)
-      expect(axios).not.toHaveBeenCalled()
+      expect(fetchSpy).not.toHaveBeenCalled()
     },
   )
 
@@ -228,13 +230,12 @@ describe('API Client Integration Tests (SUN.IO)', () => {
       serverUrl: 'https://example.test/api',
       parameters: [{ in: 'path', name: 'name', required: true }],
     })
-    jest.mocked(axios).mockResolvedValueOnce({ status: 200 })
+    fetchSpy.mockResolvedValueOnce(jsonResponse(200, { ok: true }))
     const result = await executeApiCall(apiCallDetails, { name: 'v1%2e0' })
     expect(result.success).toBe(true)
-    expect(axios).toHaveBeenCalledWith(
-      expect.objectContaining({
-        url: 'https://example.test/api/report%2Ejson/v1%252e0',
-      }),
+    expect(fetchSpy).toHaveBeenCalledWith(
+      'https://example.test/api/report%2Ejson/v1%252e0',
+      expect.any(Object),
     )
   })
 
@@ -247,7 +248,7 @@ describe('API Client Integration Tests (SUN.IO)', () => {
     })
     const result = await executeApiCall(apiCallDetails, { suffix: 'e' })
     expect(result.statusCode).toBe(400)
-    expect(axios).not.toHaveBeenCalled()
+    expect(fetchSpy).not.toHaveBeenCalled()
   })
 
   it('rejects path parameter traversal values before sending outbound requests', async () => {
@@ -275,6 +276,6 @@ describe('API Client Integration Tests (SUN.IO)', () => {
       expect(result.success).toBe(false)
       expect(result.statusCode).toBe(400)
     }
-    expect(axios).not.toHaveBeenCalled()
+    expect(fetchSpy).not.toHaveBeenCalled()
   })
 })
