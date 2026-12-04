@@ -50,7 +50,7 @@
 | `fee` | 默认 3000 | 默认 3000 | 默认 3000 |
 | `tickLower`/`tickUpper` | 自动：currentTick ± 50×tickSpacing | 从仓位读取 | 不适用 |
 | 单边输入 | 自动通过 V3 数学计算另一边 | 同上（需 token0/token1/fee） | 不适用 |
-| `amountMin` | desired × 95% | desired × 95% | 从 `getAmountsForLiquidity` × 95% |
+| `amountMin` | 对填入的正数金额取 95% 并向上取整；自动补额的一侧须显式提供下限 | 同建仓 | 按池中币种顺序显式提供两侧下限 |
 | `recipient` | 默认：钱包地址 | 不适用 | 不适用 |
 | `deadline` | 默认：当前时间 + 30 分钟 | 同上 | 同上 |
 

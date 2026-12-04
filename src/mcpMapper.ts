@@ -110,7 +110,11 @@ export function mapOpenApiToMcpTools(
       : config.targetApiBaseUrl
   const baseServerUrl = (target || openapi.servers?.[0]?.url || '/').replace(/\/$/, '')
   const customHeaders = {
-    ...(hasExplicitHeadersOption ? options?.customHeaders : config.customHeaders),
+    ...(hasExplicitHeadersOption
+      ? options?.customHeaders
+      : target && URL.parse(target)?.origin === URL.parse(config.targetApiBaseUrl || '')?.origin
+        ? config.customHeaders
+        : {}),
   }
   if (!target && hasOutboundApiCredentials({ customHeaders })) {
     throw new Error('Configured headers require an explicit targetUrl')
@@ -119,6 +123,7 @@ export function mapOpenApiToMcpTools(
     options && 'credentials' in options
       ? options.credentials
       : {
+          origin: URL.parse(config.targetApiBaseUrl || '')?.origin,
           apiKey: config.apiKey,
           securitySchemeName: config.securitySchemeName,
           securityCredentials: config.securityCredentials,
@@ -126,8 +131,11 @@ export function mapOpenApiToMcpTools(
   const credentials =
     target &&
     rawCredentials &&
-    (!rawCredentials.origin || URL.parse(target)?.origin === rawCredentials.origin)
+    (rawCredentials.origin
+      ? URL.parse(target)?.origin === rawCredentials.origin
+      : options?.credentials !== undefined)
       ? {
+          origin: URL.parse(target)?.origin,
           apiKey: rawCredentials.apiKey,
           securitySchemeName: rawCredentials.securitySchemeName,
           securityCredentials: rawCredentials.securityCredentials

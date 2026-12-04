@@ -721,6 +721,38 @@ describe('sunswap tool handlers', () => {
     expect((await handlers.sunswap_get_token_price({})).isError).toBe(true)
   })
 
+  it.each([
+    ['sunswap_v3_mint_position', 'mintPositionV3'],
+    ['sunswap_v3_increase_liquidity', 'increaseLiquidityV3'],
+  ] as const)('sets integer minimums before %s enters SunKit', async (name, method) => {
+    const input = {
+      positionManagerAddress: 'TLSWrv7eC1AZCXkRjpqMZUmvgd99cj7pPF',
+      amount0Desired: '101',
+      amount1Desired: '1',
+    }
+    await handlers[name](input)
+    expect(kit[method]).toHaveBeenCalledWith(
+      expect.objectContaining({ amount0Min: '96', amount1Min: '1' }),
+    )
+    kit[method].mockClear()
+    expect((await handlers[name]({ ...input, amount1Desired: undefined })).isError).toBe(true)
+    expect(kit[method]).not.toHaveBeenCalled()
+  })
+
+  it('requires quoted floors before V3 decrease enters SunKit', async () => {
+    const input = {
+      positionManagerAddress: 'TLSWrv7eC1AZCXkRjpqMZUmvgd99cj7pPF',
+      tokenId: '1',
+      liquidity: '3',
+    }
+    expect((await handlers.sunswap_v3_decrease_liquidity(input)).isError).toBe(true)
+    expect(kit.decreaseLiquidityV3).not.toHaveBeenCalled()
+    await handlers.sunswap_v3_decrease_liquidity({ ...input, amount0Min: '1', amount1Min: '0' })
+    expect(kit.decreaseLiquidityV3).toHaveBeenCalledWith(
+      expect.objectContaining({ amount0Min: '1', amount1Min: '0' }),
+    )
+  })
+
   describe('sunswap_v3_mint_position', () => {
     const params = {
       positionManagerAddress: 'TLSWrv7eC1AZCXkRjpqMZUmvgd99cj7pPF',

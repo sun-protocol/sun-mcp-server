@@ -536,6 +536,37 @@ describe('server startup in read-only mode', () => {
     serverConfig.mcpPath = '/healthz'
     const sharedPathServer = await startServer()
     try {
+      const dispatch = jest.fn()
+      const reply = jest.fn().mockResolvedValue(undefined)
+      StreamableHTTPServerTransport.mockImplementationOnce(function (this: any) {
+        this.onmessage = dispatch
+        this.send = reply
+        this.handleRequest = async () => {
+          this.onmessage({ jsonrpc: '2.0', method: 'ping', id: 41 })
+          this.onmessage({
+            jsonrpc: '2.0',
+            method: 'notifications/cancelled',
+            params: { requestId: 41 },
+          })
+          this.onmessage({ jsonrpc: '2.0', method: 'ping', id: 42 })
+          await Promise.resolve()
+        }
+      })
+      await requestHandler!(
+        {
+          method: 'POST',
+          url: '/healthz',
+          headers: { host: '127.0.0.1', authorization: 'Bearer test-token' },
+        },
+        createResponse(),
+      )
+      expect(reply).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 41, error: expect.any(Object) }),
+      )
+      expect(dispatch).toHaveBeenCalledTimes(1)
+      expect(dispatch.mock.calls[0][0].id).toBe(42)
+      expect(sharedPathServer.getInFlightRequestCount()).toBe(0)
+
       for (const method of ['GET', 'HEAD', 'POST']) {
         const response = createResponse()
         await requestHandler!({ method, url: '/healthz', headers: { host: '127.0.0.1' } }, response)

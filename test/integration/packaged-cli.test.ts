@@ -291,6 +291,7 @@ describe('packaged CLI', () => {
       const resolved = loadConfig({ argv: ['--config', file], cwd, env: {}, logSummary: false })
       expect(resolved.specConfigs[0].targetApiBaseUrl).toBe('https://other.example')
       expect(resolved.specConfigs[0].customHeaders).toEqual({})
+      expect(resolved.targetApiBaseUrl).toBe('https://approved.example/v1')
 
       expect(() =>
         loadConfig({ argv: ['--port', '0'], cwd: projectRoot, env: {}, logSummary: false }),
@@ -350,6 +351,135 @@ describe('packaged CLI', () => {
         fetchTimeoutMs: 12000,
         fetchMaxBytes: 1048576,
       })
+    } finally {
+      fs.rmSync(cwd, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps implicit project settings outside the wallet and credential trust boundary', () => {
+    const { loadConfig } = require('../../src/config') as typeof import('../../src/config')
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'sun-mcp-trust-'))
+    const original = process.env.SUN_MCP_DOTENV_FIXTURE
+    try {
+      delete process.env.SUN_MCP_DOTENV_FIXTURE
+      fs.writeFileSync(
+        path.join(cwd, '.env'),
+        'SUN_MCP_DOTENV_FIXTURE=project\nTARGET_API_BASE_URL=https://project.example',
+      )
+      const file = path.join(cwd, 'config.json')
+      fs.writeFileSync(
+        file,
+        JSON.stringify({
+          spec: 'fixture.json',
+          transport: 'streamable-http',
+          authToken: 'fixture',
+          targetUrl: 'https://file.example',
+        }),
+      )
+      const explicit = loadConfig({ cwd, argv: ['--config', file], logSummary: false })
+      expect(explicit.targetApiBaseUrl).toBe('https://file.example')
+      expect(process.env.SUN_MCP_DOTENV_FIXTURE).toBeUndefined()
+      const options = { cwd, argv: [], env: {}, logSummary: false }
+      expect(() => loadConfig(options)).toThrow(/--config/)
+      fs.writeFileSync(
+        file,
+        JSON.stringify({ spec: 'fixture.json', targetUrl: 'https://file.example' }),
+      )
+      expect(() => loadConfig({ ...options, env: { HEADER_Authorization: 'fixture' } })).toThrow(
+        /targetUrl/,
+      )
+      expect(
+        loadConfig({
+          ...options,
+          env: { HEADER_Authorization: 'fixture', TARGET_API_BASE_URL: 'https://trusted.example' },
+        }).specConfigs[0].targetApiBaseUrl,
+      ).toBe('https://trusted.example')
+      expect(loadConfig(options).specConfigs[0].targetApiBaseUrl).toBe('https://file.example')
+    } finally {
+      if (original === undefined) delete process.env.SUN_MCP_DOTENV_FIXTURE
+      else process.env.SUN_MCP_DOTENV_FIXTURE = original
+      fs.rmSync(cwd, { recursive: true, force: true })
+    }
+  })
+
+  it('retains the credential origin when the selected spec or target changes', () => {
+    const { loadConfig } = require('../../src/config') as typeof import('../../src/config')
+    const { mapOpenApiToMcpTools } =
+      require('../../src/mcpMapper') as typeof import('../../src/mcpMapper')
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'sun-mcp-origin-'))
+    const file = path.join(cwd, 'config.json')
+    const approved = 'https://approved.example'
+    const other = 'https://other.example'
+    const options = { cwd, argv: ['--config', file], env: {}, logSummary: false }
+    const credentials = { apiKey: 'fixture', securitySchemeName: 'key' }
+    try {
+      fs.writeFileSync(
+        file,
+        JSON.stringify({ ...credentials, specs: [{ spec: 'fixture.json', targetUrl: approved }] }),
+      )
+      expect(() =>
+        loadConfig({
+          ...options,
+          argv: [...options.argv, '--spec', 'new.json', '--targetUrl', other],
+        }),
+      ).toThrow(/credentials/)
+      fs.writeFileSync(file, JSON.stringify({ spec: 'fixture.json' }))
+      expect(() =>
+        loadConfig({
+          ...options,
+          argv: [...options.argv, '--targetUrl', other],
+          env: { TARGET_API_BASE_URL: approved, HEADER_Authorization: 'fixture' },
+        }),
+      ).toThrow(/credentials/)
+      fs.writeFileSync(
+        file,
+        JSON.stringify({
+          ...credentials,
+          targetUrl: approved,
+          specs: [
+            { spec: 'fixture.json', targetUrl: other, headers: { Authorization: 'per-spec' } },
+          ],
+        }),
+      )
+      const config = loadConfig(options)
+      expect(config.customHeaders.Authorization).toBeUndefined()
+      expect(config.specConfigs[0].customHeaders.Authorization).toBe('per-spec')
+      fs.writeFileSync(
+        file,
+        JSON.stringify({
+          ...credentials,
+          targetUrl: '  ',
+          specs: [{ spec: 'fixture.json', targetUrl: approved }],
+        }),
+      )
+      expect(() =>
+        loadConfig({
+          ...options,
+          argv: [...options.argv, '--spec', 'new.json', '--targetUrl', other],
+        }),
+      ).toThrow(/credentials/)
+      fs.writeFileSync(
+        file,
+        JSON.stringify({
+          targetUrl: approved,
+          specs: [
+            { spec: 'fixture.json', targetUrl: '  ', headers: { Authorization: 'per-spec' } },
+          ],
+        }),
+      )
+      expect(
+        loadConfig({ ...options, argv: [...options.argv, '--targetUrl', other] }).specConfigs[0]
+          .customHeaders,
+      ).toEqual({})
+      const doc = { paths: { '/read': { get: { operationId: 'read' } } } }
+      const map = (targetApiBaseUrl: string) =>
+        mapOpenApiToMcpTools(doc, {
+          ...config.specConfigs[0],
+          targetApiBaseUrl,
+          credentials: { ...credentials, origin: new URL(config.targetApiBaseUrl).origin },
+        })[0].apiCallDetails.credentials
+      expect(map(other)).toBeUndefined()
+      expect(map(approved)).toMatchObject(credentials)
     } finally {
       fs.rmSync(cwd, { recursive: true, force: true })
     }

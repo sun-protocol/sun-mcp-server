@@ -306,22 +306,10 @@ function logConfigSummary(resolved: AppConfig): void {
  */
 export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
   const cwd = options.cwd ?? process.cwd()
-  const shouldLoadDotenv = options.loadDotenv ?? options.env === undefined
-  let env: NodeJS.ProcessEnv
-  if (options.env !== undefined) {
-    let parsedDotenv: Record<string, string> = {}
-    if (shouldLoadDotenv) {
-      const dotenvPath = path.join(cwd, '.env')
-      if (fs.existsSync(dotenvPath)) {
-        parsedDotenv = dotenv.parse(fs.readFileSync(dotenvPath, 'utf8'))
-      }
-    }
-    env = { ...parsedDotenv, ...options.env }
-  } else {
-    if (shouldLoadDotenv) {
-      dotenv.config({ path: path.join(cwd, '.env') })
-    }
-    env = process.env
+  let env = options.env ?? process.env
+  if (options.loadDotenv) {
+    const file = path.join(cwd, '.env')
+    if (fs.existsSync(file)) env = { ...dotenv.parse(fs.readFileSync(file)), ...env }
   }
 
   const argv = parseCliArguments(options.argv ?? hideBin(process.argv))
@@ -457,11 +445,12 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
     (typeof argv.spec === 'string' && argv.spec.trim()) ||
     (typeof envValues.specPath === 'string' && envValues.specPath.trim()),
   )
+  const fileGlobalTarget = optionalTargetUrl(jsonConfig.targetUrl, 'targetUrl')
   const targetUrl = optionalTargetUrl(
     getValueWithPriority(
       argv.targetUrl,
       envValues.targetUrl,
-      isBundledConfig && hasExplicitSpecOverride ? undefined : jsonConfig.targetUrl,
+      isBundledConfig && hasExplicitSpecOverride ? undefined : fileGlobalTarget,
       undefined,
     ),
     'targetUrl',
@@ -519,6 +508,39 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
     ...parseStringMap(explicitHeaders ?? jsonConfig.headers, 'headers'),
   }
 
+  if (
+    argv.targetUrl &&
+    envValues.targetUrl &&
+    URL.parse(argv.targetUrl)?.origin !== URL.parse(envValues.targetUrl)?.origin &&
+    hasOutboundApiCredentials({
+      apiKey: argv.apiKey === undefined ? envValues.apiKey : undefined,
+      securityCredentials:
+        argv.securityCredentials === undefined
+          ? parseStringMap(envValues.securityCredentials, 'securityCredentials')
+          : undefined,
+      customHeaders: {
+        ...customHeadersFromEnv,
+        ...(argv.headers === undefined ? parseStringMap(envValues.headers, 'headers') : {}),
+      },
+    })
+  ) {
+    throw new Error(
+      'Overriding the environment targetUrl across origins requires replacing the environment credentials.',
+    )
+  }
+
+  const discoveredProject = Boolean(loadedConfigPath && !selectedFile && !isBundledConfig)
+  if (
+    discoveredProject &&
+    !explicitCliOrEnvTargetUrl &&
+    hasOutboundApiCredentials({
+      apiKey: argv.apiKey ?? envValues.apiKey,
+      securityCredentials: parseStringMap(explicitCredentials, 'securityCredentials'),
+      customHeaders: { ...customHeadersFromEnv, ...parseStringMap(explicitHeaders, 'headers') },
+    })
+  ) {
+    throw new Error('Host credentials require an explicit --targetUrl or a trusted --config.')
+  }
   const disableXMcp = getValueWithPriority(
     argv.disableXMcp,
     envValues.disableXMcp,
@@ -529,12 +551,13 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
   const globalWhitelistPatterns = parseWhitelist(whitelist)
   const globalBlacklistPatterns = parsePatternList(blacklist) || []
 
-  const validSpecEntries = useMultiSpecsFromJson
+  const fileSpecEntries = hasMultiSpecsInJson
     ? jsonConfig.specs.filter(
         (specEntry: any) =>
           specEntry && typeof specEntry.spec === 'string' && specEntry.spec.trim(),
       )
     : []
+  const validSpecEntries = useMultiSpecsFromJson ? fileSpecEntries : []
   const allowGlobalCliOrEnvOverride = isBundledConfig || validSpecEntries.length === 1
   const hasExplicitOverlaysOverride =
     argv.overlays !== undefined || envValues.overlays !== undefined
@@ -554,10 +577,11 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
                 configBaseDirectory,
                 overlaysBaseDirectory,
               )
+        const entryTarget = optionalTargetUrl(specEntry.targetUrl, 'specs[].targetUrl')
         const resolvedTargetApiBaseUrl =
           allowGlobalCliOrEnvOverride && explicitCliOrEnvTargetUrl
             ? explicitCliOrEnvTargetUrl
-            : (optionalTargetUrl(specEntry.targetUrl, 'specs[].targetUrl') ?? targetUrl)
+            : (entryTarget ?? targetUrl)
         const specTimeoutMs = parsePositiveInteger(specEntry.timeout, 'specs[].timeout')
         const resolvedTimeoutMs =
           allowGlobalCliOrEnvOverride && hasExplicitTimeoutOverride
@@ -570,6 +594,9 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
               ? specEntry.disableXMcp
               : disableXMcp
 
+        const entryOrigin = URL.parse(entryTarget ?? fileGlobalTarget ?? '')?.origin
+        const includeEntryHeaders =
+          !entryOrigin || entryOrigin === URL.parse(resolvedTargetApiBaseUrl || '')?.origin
         const globalHeaderOrigin = URL.parse(targetUrl || '')?.origin
         const shareHeaders =
           Boolean(resolvedTargetApiBaseUrl) &&
@@ -585,7 +612,10 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
           fetchTimeoutMs: envValues.fetchTimeoutMs ?? 10000,
           fetchMaxBytes: envValues.fetchMaxBytes ?? 2 * 1024 * 1024,
           allowPrivateUrls: envValues.allowPrivateUrls ?? false,
-          customHeaders: { ...(shareHeaders ? customHeaders : {}), ...perSpecHeaders },
+          customHeaders: {
+            ...(shareHeaders ? customHeaders : {}),
+            ...(includeEntryHeaders ? perSpecHeaders : {}),
+          },
           disableXMcp: resolvedDisableXMcp,
           filter: {
             whitelist: parseWhitelist(specEntry.whitelist) ?? globalWhitelistPatterns,
@@ -618,6 +648,22 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
     )
   }
 
+  if (
+    discoveredProject &&
+    transport === 'streamable-http' &&
+    (!mcpReadOnly ||
+      hasOutboundApiCredentials({
+        apiKey,
+        securityCredentials,
+        customHeaders,
+        specConfigs: resolvedSpecConfigs,
+        rpcUrl: envValues.tronRpcUrl,
+        tronGridApiKey: envValues.tronGridApiKey,
+      }))
+  ) {
+    throw new Error('Select a trusted --config to enable wallet or credential-backed HTTP access.')
+  }
+
   for (const spec of resolvedSpecConfigs) {
     if (
       !spec.targetApiBaseUrl &&
@@ -636,6 +682,25 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
   ) {
     throw new Error('Global outbound credentials require an explicit targetUrl')
   }
+  const fileTarget =
+    fileGlobalTarget ??
+    (fileSpecEntries.length === 1
+      ? optionalTargetUrl(fileSpecEntries[0].targetUrl, 'specs[].targetUrl')
+      : undefined)
+  if (
+    explicitCliOrEnvTargetUrl &&
+    fileTarget &&
+    URL.parse(fileTarget)?.origin !== URL.parse(explicitCliOrEnvTargetUrl)?.origin &&
+    hasOutboundApiCredentials({
+      apiKey:
+        argv.apiKey === undefined && envValues.apiKey === undefined ? jsonConfig.apiKey : undefined,
+      securityCredentials: explicitCredentials === undefined ? securityCredentials : undefined,
+      customHeaders:
+        explicitHeaders === undefined ? parseStringMap(jsonConfig.headers, 'headers') : undefined,
+    })
+  ) {
+    throw new Error('Overriding targetUrl across origins requires replacing file credentials.')
+  }
   const resolved: AppConfig = {
     specPath: resolvedSpecConfigs[0].specPath,
     overlayPaths: resolvedSpecConfigs[0].overlayPaths,
@@ -648,9 +713,10 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
     mcpAllowUnauthenticatedHttp,
     mcpReadOnly,
     transport,
-    targetApiBaseUrl: isMultiSpecDeployment
-      ? (targetUrl ?? '')
-      : resolvedSpecConfigs[0].targetApiBaseUrl || '',
+    targetApiBaseUrl:
+      targetUrl ??
+      (!isMultiSpecDeployment ? resolvedSpecConfigs[0].targetApiBaseUrl : undefined) ??
+      '',
     requestTimeoutMs: isMultiSpecDeployment
       ? requestTimeoutMs
       : resolvedSpecConfigs[0].requestTimeoutMs,
@@ -664,7 +730,7 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
     apiKey,
     securitySchemeName,
     securityCredentials,
-    customHeaders: isMultiSpecDeployment ? customHeaders : resolvedSpecConfigs[0].customHeaders,
+    customHeaders,
     disableXMcp: isMultiSpecDeployment ? disableXMcp : resolvedSpecConfigs[0].disableXMcp,
     filter: {
       whitelist: resolvedSpecConfigs[0].filter.whitelist,

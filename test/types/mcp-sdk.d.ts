@@ -24,14 +24,3 @@ declare module '@modelcontextprotocol/sdk/server/stdio.js' {
     close(): void
   }
 }
-
-declare module '@modelcontextprotocol/sdk/types.js' {
-  export enum ErrorCode {
-    InternalError = 'internal_error',
-    InvalidParams = 'invalid_params',
-  }
-
-  export class McpError extends Error {
-    constructor(code: ErrorCode, message: string, data?: any)
-  }
-}

@@ -178,6 +178,8 @@ and `config.json` in the working directory, in that order, before falling back t
 uses `stdio`; the Docker image explicitly overrides it with `MCP_TRANSPORT=streamable-http`.
 When the configured MCP path is `/` or `/mcp`, both URLs are accepted.
 
+The CLI uses the environment supplied by its launcher. To use a trusted environment file, start Node with `--env-file=/absolute/path/to/.env`. For wallet-enabled or credential-backed HTTP, select a project configuration explicitly with `--config` or `CONFIG_FILE`. When using automatic project discovery with host API credentials, set `--targetUrl` or `TARGET_API_BASE_URL` in the launcher.
+
 > For external access (e.g. from other machines or containers), bind to `0.0.0.0` instead of `127.0.0.1` and always configure `MCP_AUTH_TOKEN`.
 
 **Docker** — the production image (pinned to Node.js `24.22.3` with November 2026 security fixes) listens on `0.0.0.0:8080` and serves MCP at both `/` and `/mcp`.
@@ -435,7 +437,7 @@ The higher-level SUNSwap tools automatically compute or fill in parameters so th
 
 - If tick range is omitted, defaults to ±50 × tickSpacing around the current price
 - Supports single-sided input — provide only `amount0` or `amount1`
-- Minimum amounts default to desired amounts × 95%, which is a 5% slippage tolerance
+- Mint and increase default each minimum to 95% of the supplied positive desired amount, rounded up in raw units. Supply the minimum explicitly for an auto-computed side. Decrease requires both quoted minimums in pool token order. One minimum may be zero for a one-sided position.
 
 **V4 Mint (`sunswap_v4_mint_position`):**
 

@@ -1,3 +1,9 @@
+import {
+  CancelledNotificationSchema,
+  isJSONRPCNotification,
+  isJSONRPCRequest,
+  type RequestId,
+} from '@modelcontextprotocol/sdk/types.js'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
@@ -123,6 +129,44 @@ function writeJsonRpcError(res: ServerResponse, statusCode: number, message: str
       id: null,
     }),
   )
+}
+
+// A stateless JSON transport receives exactly one POST. Inspect cancellation notices
+// from that envelope before starting its tools: the SDK otherwise suppresses the
+// cancelled response while its JSON writer still waits for every batch member.
+function handleStatelessPost(
+  transport: StreamableHTTPServerTransport,
+  req: IncomingMessage,
+  res: ServerResponse,
+) {
+  const dispatch = transport.onmessage
+  const cancelled = new Set<RequestId>()
+  transport.onmessage = (message, extra) => {
+    if (isJSONRPCNotification(message) && message.method === 'notifications/cancelled') {
+      const notice = CancelledNotificationSchema.safeParse(message)
+      if (notice.success && notice.data.params.requestId !== undefined)
+        cancelled.add(notice.data.params.requestId)
+      return
+    }
+    if (isJSONRPCRequest(message)) {
+      queueMicrotask(() => {
+        if (message.method !== 'initialize' && cancelled.has(message.id)) {
+          void transport
+            .send({
+              jsonrpc: '2.0',
+              id: message.id,
+              error: { code: -32000, message: 'Request cancelled' },
+            })
+            .catch((error: Error) => transport.onerror?.(error))
+        } else {
+          dispatch?.(message, extra)
+        }
+      })
+    } else {
+      dispatch?.(message, extra)
+    }
+  }
+  return transport.handleRequest(req, res)
 }
 
 function closeHttpServer(httpServer: Server): Promise<void> {
@@ -396,6 +440,11 @@ export async function startServer(customConfig?: AppConfig): Promise<RunningServ
     activeConfig.transport === 'streamable-http' &&
     !activeConfig.mcpAuthTokens?.length &&
     Boolean(activeConfig.mcpAllowUnauthenticatedHttp)
+  const credentialOrigin = URL.parse(
+    activeConfig.targetApiBaseUrl ||
+      (activeConfig.specConfigs.length === 1 && activeConfig.specConfigs[0].targetApiBaseUrl) ||
+      '',
+  )?.origin
   const openapiSpecs: any[] = []
   let mappedTools: MappedTool[] = []
   for (const [index, specCfg] of activeConfig.specConfigs.entries()) {
@@ -415,12 +464,14 @@ export async function startServer(customConfig?: AppConfig): Promise<RunningServ
       disableXMcp: specCfg.disableXMcp,
       filter: specCfg.filter,
       toolPrefix: specCfg.toolPrefix,
-      credentials: {
-        origin: URL.parse(activeConfig.targetApiBaseUrl || specCfg.targetApiBaseUrl || '')?.origin,
-        apiKey: activeConfig.apiKey,
-        securitySchemeName: activeConfig.securitySchemeName,
-        securityCredentials: activeConfig.securityCredentials,
-      },
+      credentials: credentialOrigin
+        ? {
+            origin: credentialOrigin,
+            apiKey: activeConfig.apiKey,
+            securitySchemeName: activeConfig.securitySchemeName,
+            securityCredentials: activeConfig.securityCredentials,
+          }
+        : undefined,
     })
     if (publicOnly) {
       const approvedOrigin = specCfg.targetApiBaseUrl && URL.parse(specCfg.targetApiBaseUrl)?.origin
@@ -597,7 +648,7 @@ export async function startServer(customConfig?: AppConfig): Promise<RunningServ
 
           try {
             await server.connect(transport)
-            await transport.handleRequest(req, res)
+            await handleStatelessPost(transport, req, res)
           } finally {
             await server.close().catch(() => {
               console.error('Failed to close per-request MCP server')

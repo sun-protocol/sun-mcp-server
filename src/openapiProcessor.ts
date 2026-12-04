@@ -218,16 +218,16 @@ async function loadOverlay(filePath: string, fetchOptions?: FetchFromUrlOptions)
 }
 
 export async function getProcessedOpenApi(specConfig?: SpecConfig): Promise<any> {
-  const defaultSpecConfig: SpecConfig = {
-    specPath: config.specPath,
-    overlayPaths: config.overlayPaths || [],
-    targetApiBaseUrl: config.targetApiBaseUrl || undefined,
-    requestTimeoutMs: config.requestTimeoutMs,
-    customHeaders: config.customHeaders || {},
-    disableXMcp: config.disableXMcp ?? false,
-    filter: config.filter || { whitelist: null, blacklist: [] },
-  }
-  const selectedSpec = specConfig || config.specConfigs?.[0] || defaultSpecConfig
+  const selectedSpec: SpecConfig = specConfig ??
+    config.specConfigs?.[0] ?? {
+      specPath: config.specPath,
+      overlayPaths: config.overlayPaths || [],
+      targetApiBaseUrl: config.targetApiBaseUrl || undefined,
+      requestTimeoutMs: config.requestTimeoutMs,
+      customHeaders: config.customHeaders || {},
+      disableXMcp: config.disableXMcp ?? false,
+      filter: config.filter || { whitelist: null, blacklist: [] },
+    }
   const hasCustomFetchOptions =
     selectedSpec.fetchTimeoutMs !== undefined ||
     selectedSpec.fetchMaxBytes !== undefined ||

@@ -19,6 +19,33 @@ const PM_ABI_INFER_DESC =
   'Optional position manager ABI; if omitted, TronWeb will attempt to infer it.'
 const PM_ABI_SHORT_DESC = 'Optional position manager ABI.'
 
+function positionMinimum(
+  minimum: string | undefined,
+  desired: string | undefined,
+  field: string,
+): string {
+  if (minimum !== undefined && /^\d+$/.test(minimum)) return minimum
+  if (minimum === undefined && desired && /^\d+$/.test(desired) && BigInt(desired) > 0n) {
+    // Round up to the smallest raw unit that still guarantees 95%.
+    return ((BigInt(desired) * 95n + 99n) / 100n).toString()
+  }
+  throw new Error(`Provide ${field} in raw units when the expected amount is unavailable.`)
+}
+
+function positionMinimums(input: {
+  amount0Min?: string
+  amount1Min?: string
+  amount0Desired?: string
+  amount1Desired?: string
+}) {
+  const amount0Min = positionMinimum(input.amount0Min, input.amount0Desired, 'amount0Min')
+  const amount1Min = positionMinimum(input.amount1Min, input.amount1Desired, 'amount1Min')
+  if (BigInt(amount0Min) === 0n && BigInt(amount1Min) === 0n) {
+    throw new Error('At least one V3 position minimum must be positive.')
+  }
+  return { amount0Min, amount1Min }
+}
+
 export function createV3CollectTool({ kit }: SunswapToolsDeps) {
   return defineSunswapTool({
     name: 'sunswap_v3_collect',
@@ -89,10 +116,10 @@ export function createV3PositionTools({ kit }: SunswapToolsDeps) {
             'Desired amount of token1 (raw units). If only one side is provided, the other is auto-calculated.',
           ),
         amount0Min: optionalUnsignedIntParam(
-          'Minimum amount of token0. Defaults to amount0Desired * 95%.',
+          'Minimum amount of token0. Defaults to 95% of a positive amount0Desired, rounded up. Required if that amount is auto-computed.',
         ),
         amount1Min: optionalUnsignedIntParam(
-          'Minimum amount of token1. Defaults to amount1Desired * 95%.',
+          'Minimum amount of token1. Defaults to 95% of a positive amount1Desired, rounded up. Required if that amount is auto-computed.',
         ),
         recipient: z
           .string()
@@ -115,7 +142,13 @@ export function createV3PositionTools({ kit }: SunswapToolsDeps) {
           input.positionManagerAddress,
         )
         const recipient = await resolveAndValidateOptionalRecipient(kit.wallet, input.recipient)
-        return kit.mintPositionV3({ ...input, network, positionManagerAddress, recipient })
+        return kit.mintPositionV3({
+          ...input,
+          ...positionMinimums(input),
+          network,
+          positionManagerAddress,
+          recipient,
+        })
       },
     }),
 
@@ -164,10 +197,10 @@ export function createV3PositionTools({ kit }: SunswapToolsDeps) {
             'Desired additional amount of token1. Auto-computed if only amount0Desired is given.',
           ),
         amount0Min: optionalUnsignedIntParam(
-          'Minimum additional token0. Defaults to amount0Desired * 95%.',
+          'Minimum additional token0. Defaults to 95% of a positive amount0Desired, rounded up. Required if that amount is auto-computed.',
         ),
         amount1Min: optionalUnsignedIntParam(
-          'Minimum additional token1. Defaults to amount1Desired * 95%.',
+          'Minimum additional token1. Defaults to 95% of a positive amount1Desired, rounded up. Required if that amount is auto-computed.',
         ),
         deadline: optionalDeadlineParam(),
       },
@@ -185,38 +218,34 @@ export function createV3PositionTools({ kit }: SunswapToolsDeps) {
           resolveSwapNetwork(input.network, kit.network),
           input.positionManagerAddress,
         )
-        return kit.increaseLiquidityV3({ ...input, network, positionManagerAddress })
+        return kit.increaseLiquidityV3({
+          ...input,
+          ...positionMinimums(input),
+          network,
+          positionManagerAddress,
+        })
       },
     }),
 
     defineSunswapTool({
       name: 'sunswap_v3_decrease_liquidity',
       description:
-        'Decrease liquidity of an existing SUNSWAP V3 position. If token0/token1/fee are provided, amount0Min/amount1Min are auto-calculated from V3 math with 5% slippage. deadline defaults to now + 30 min.',
+        'Decrease liquidity of an existing SUNSWAP V3 position. Provide both minimum received amounts in pool token order. One may be zero for a one-sided withdrawal. Deadline defaults to now + 30 min.',
       inputSchema: {
         network: swapNetworkParam(),
         positionManagerAddress: z.string().describe(PM_ADDRESS_DESC),
         abi: optionalAbiParam(PM_ABI_SHORT_DESC),
         tokenId: z.string().describe('Token ID of the V3 position NFT.'),
         liquidity: z.string().describe('Amount of liquidity to burn.'),
-        token0: z
-          .string()
-          .optional()
-          .describe(
-            'Token0 address. Providing token0/token1/fee enables auto amountMin computation.',
-          ),
+        token0: z.string().optional().describe('Optional token0 address.'),
         token1: z.string().optional().describe('Token1 address.'),
         fee: z
           .number()
           .int()
           .optional()
           .describe('Pool fee tier for pool lookup. Defaults to 3000.'),
-        amount0Min: optionalUnsignedIntParam(
-          'Minimum token0 to receive. Auto-calculated with 5% slippage if omitted.',
-        ),
-        amount1Min: optionalUnsignedIntParam(
-          'Minimum token1 to receive. Auto-calculated with 5% slippage if omitted.',
-        ),
+        amount0Min: z.string().regex(/^\d+$/).describe('Minimum token0 to receive in raw units.'),
+        amount1Min: z.string().regex(/^\d+$/).describe('Minimum token1 to receive in raw units.'),
         deadline: optionalDeadlineParam(),
       },
       annotations: WRITE_ANNOTATIONS('SUNSwap V3 Decrease Liquidity'),
@@ -226,7 +255,12 @@ export function createV3PositionTools({ kit }: SunswapToolsDeps) {
           resolveSwapNetwork(input.network, kit.network),
           input.positionManagerAddress,
         )
-        return kit.decreaseLiquidityV3({ ...input, network, positionManagerAddress })
+        return kit.decreaseLiquidityV3({
+          ...input,
+          ...positionMinimums(input),
+          network,
+          positionManagerAddress,
+        })
       },
     }),
   ]

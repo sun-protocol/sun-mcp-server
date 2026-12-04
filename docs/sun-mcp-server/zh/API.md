@@ -423,8 +423,8 @@ Mint a new SUNSWAP V3 concentrated liquidity position. Supports auto-compute: if
 | `tickUpper` | 否 | Upper tick. If omitted, auto-set to currentTick + 50*tickSpacing. |
 | `amount0Desired` | 否 | Desired amount of token0 (raw units). If only one side is provided, the other is auto-calculated. |
 | `amount1Desired` | 否 | Desired amount of token1 (raw units). If only one side is provided, the other is auto-calculated. |
-| `amount0Min` | 否 | Minimum amount of token0. Defaults to amount0Desired * 95%. |
-| `amount1Min` | 否 | Minimum amount of token1. Defaults to amount1Desired * 95%. |
+| `amount0Min` | 否 | Minimum amount of token0. Defaults to 95% of a positive amount0Desired, rounded up. Required if that amount is auto-computed. |
+| `amount1Min` | 否 | Minimum amount of token1. Defaults to 95% of a positive amount1Desired, rounded up. Required if that amount is auto-computed. |
 | `recipient` | 否 | Recipient of the position NFT. Defaults to active wallet. |
 | `deadline` | 否 | Unix timestamp deadline. Defaults to now + 30 minutes. |
 
@@ -447,13 +447,13 @@ Increase liquidity of an existing SUNSWAP V3 position. If only one of amount0Des
 | `tickUpper` | 否 | Upper tick override. If omitted, reads from the existing on-chain position. |
 | `amount0Desired` | 否 | Desired additional amount of token0. Auto-computed if only amount1Desired is given. |
 | `amount1Desired` | 否 | Desired additional amount of token1. Auto-computed if only amount0Desired is given. |
-| `amount0Min` | 否 | Minimum additional token0. Defaults to amount0Desired * 95%. |
-| `amount1Min` | 否 | Minimum additional token1. Defaults to amount1Desired * 95%. |
+| `amount0Min` | 否 | Minimum additional token0. Defaults to 95% of a positive amount0Desired, rounded up. Required if that amount is auto-computed. |
+| `amount1Min` | 否 | Minimum additional token1. Defaults to 95% of a positive amount1Desired, rounded up. Required if that amount is auto-computed. |
 | `deadline` | 否 | Unix timestamp deadline. Defaults to now + 30 minutes. |
 
 ### sunswap_v3_decrease_liquidity
 
-Decrease liquidity of an existing SUNSWAP V3 position. If token0/token1/fee are provided, amount0Min/amount1Min are auto-calculated from V3 math with 5% slippage. deadline defaults to now + 30 min.
+Decrease liquidity of an existing SUNSWAP V3 position. Provide both minimum received amounts in pool token order. One may be zero for a one-sided withdrawal. Deadline defaults to now + 30 min.
 
 - 风险: `write, destructive, open-world`
 
@@ -464,11 +464,11 @@ Decrease liquidity of an existing SUNSWAP V3 position. If token0/token1/fee are 
 | `abi` | 否 | Optional position manager ABI. |
 | `tokenId` | 是 | Token ID of the V3 position NFT. |
 | `liquidity` | 是 | Amount of liquidity to burn. |
-| `token0` | 否 | Token0 address. Providing token0/token1/fee enables auto amountMin computation. |
+| `token0` | 否 | Optional token0 address. |
 | `token1` | 否 | Token1 address. |
 | `fee` | 否 | Pool fee tier for pool lookup. Defaults to 3000. |
-| `amount0Min` | 否 | Minimum token0 to receive. Auto-calculated with 5% slippage if omitted. |
-| `amount1Min` | 否 | Minimum token1 to receive. Auto-calculated with 5% slippage if omitted. |
+| `amount0Min` | 是 | Minimum token0 to receive in raw units. |
+| `amount1Min` | 是 | Minimum token1 to receive in raw units. |
 | `deadline` | 否 | Unix timestamp deadline. Defaults to now + 30 minutes. |
 
 ### sunswap_v4_mint_position

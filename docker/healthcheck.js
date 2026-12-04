@@ -38,7 +38,6 @@ function resolveHealthcheckTarget(options = {}) {
     env: options.env ?? process.env,
     cwd: options.cwd,
     argv: containerServerArgs(),
-    loadDotenv: true,
     logSummary: false,
   })
   return { port: config.mcpPort, path: HEALTHCHECK_PATH }

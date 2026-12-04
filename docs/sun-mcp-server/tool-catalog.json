@@ -1195,12 +1195,12 @@
         {
           "name": "amount0Min",
           "required": false,
-          "description": "Minimum amount of token0. Defaults to amount0Desired * 95%."
+          "description": "Minimum amount of token0. Defaults to 95% of a positive amount0Desired, rounded up. Required if that amount is auto-computed."
         },
         {
           "name": "amount1Min",
           "required": false,
-          "description": "Minimum amount of token1. Defaults to amount1Desired * 95%."
+          "description": "Minimum amount of token1. Defaults to 95% of a positive amount1Desired, rounded up. Required if that amount is auto-computed."
         },
         {
           "name": "recipient",
@@ -1283,12 +1283,12 @@
         {
           "name": "amount0Min",
           "required": false,
-          "description": "Minimum additional token0. Defaults to amount0Desired * 95%."
+          "description": "Minimum additional token0. Defaults to 95% of a positive amount0Desired, rounded up. Required if that amount is auto-computed."
         },
         {
           "name": "amount1Min",
           "required": false,
-          "description": "Minimum additional token1. Defaults to amount1Desired * 95%."
+          "description": "Minimum additional token1. Defaults to 95% of a positive amount1Desired, rounded up. Required if that amount is auto-computed."
         },
         {
           "name": "deadline",
@@ -1306,7 +1306,7 @@
     },
     {
       "name": "sunswap_v3_decrease_liquidity",
-      "description": "Decrease liquidity of an existing SUNSWAP V3 position. If token0/token1/fee are provided, amount0Min/amount1Min are auto-calculated from V3 math with 5% slippage. deadline defaults to now + 30 min.",
+      "description": "Decrease liquidity of an existing SUNSWAP V3 position. Provide both minimum received amounts in pool token order. One may be zero for a one-sided withdrawal. Deadline defaults to now + 30 min.",
       "parameters": [
         {
           "name": "network",
@@ -1336,7 +1336,7 @@
         {
           "name": "token0",
           "required": false,
-          "description": "Token0 address. Providing token0/token1/fee enables auto amountMin computation."
+          "description": "Optional token0 address."
         },
         {
           "name": "token1",
@@ -1350,13 +1350,13 @@
         },
         {
           "name": "amount0Min",
-          "required": false,
-          "description": "Minimum token0 to receive. Auto-calculated with 5% slippage if omitted."
+          "required": true,
+          "description": "Minimum token0 to receive in raw units."
         },
         {
           "name": "amount1Min",
-          "required": false,
-          "description": "Minimum token1 to receive. Auto-calculated with 5% slippage if omitted."
+          "required": true,
+          "description": "Minimum token1 to receive in raw units."
         },
         {
           "name": "deadline",

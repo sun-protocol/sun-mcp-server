@@ -50,7 +50,7 @@ All V3 tools feature intelligent auto-compute:
 | `fee` | Default 3000 | Default 3000 | Default 3000 |
 | `tickLower`/`tickUpper` | Auto: currentTick ± 50×tickSpacing | From position | N/A |
 | Single-sided input | Auto-compute other side via V3 math | Same (needs token0/token1/fee) | N/A |
-| `amountMin` | desired × 95% | desired × 95% | From `getAmountsForLiquidity` × 95% |
+| `amountMin` | 95% of each supplied positive amount, rounded up. Supply the minimum for an auto-computed side. | Same | Both minimums required in pool token order |
 | `recipient` | Default: wallet | N/A | N/A |
 | `deadline` | Default: now + 30 min | Same | Same |
 
