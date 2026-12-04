@@ -1,50 +1,67 @@
 'use strict'
 
+const fs = require('node:fs')
 const http = require('node:http')
-const { LATEST_PROTOCOL_VERSION } = require('@modelcontextprotocol/sdk/types.js')
-const { normalizeMcpPath } = require('../dist/utils/mcpPath.js')
+const path = require('node:path')
+let loadConfig
+try {
+  ;({ loadConfig } = require('../dist/config.js'))
+} catch {
+  ;({ loadConfig } = require('../src/config'))
+}
 
-const host = '127.0.0.1'
-const port = Number.parseInt(process.env.MCP_SERVER_PORT || '8080', 10)
-const mcpPath = normalizeMcpPath(process.env.MCP_SERVER_PATH)
-const HEALTHCHECK_ID = 'healthcheck'
-const MAX_RESPONSE_BYTES = 64 * 1024
+const HEALTHCHECK_HOST = '127.0.0.1'
+const HEALTHCHECK_PATH = '/healthz'
+const MAX_RESPONSE_BYTES = 4 * 1024
 
-function createHealthcheckBody() {
-  return JSON.stringify({
-    jsonrpc: '2.0',
-    id: HEALTHCHECK_ID,
-    method: 'initialize',
-    params: {
-      protocolVersion: LATEST_PROTOCOL_VERSION,
-      capabilities: {},
-      clientInfo: {
-        name: 'docker-healthcheck',
-        version: '1.0.0',
-      },
-    },
+function containerServerArgs() {
+  try {
+    const [node, script, ...args] = fs
+      .readFileSync('/proc/1/cmdline', 'utf8')
+      .replace(/\0$/, '')
+      .split('\0')
+    if (
+      path.basename(node) === 'node' &&
+      script &&
+      path.resolve(script) === path.resolve(__dirname, '../dist/cli.js')
+    ) {
+      return args
+    }
+  } catch {
+    // Outside the standard Linux container, use the configured environment and working directory.
+  }
+  return []
+}
+
+function resolveHealthcheckTarget(options = {}) {
+  const config = loadConfig({
+    env: options.env ?? process.env,
+    cwd: options.cwd,
+    argv: containerServerArgs(),
+    loadDotenv: true,
+    logSummary: false,
   })
+  return { port: config.mcpPort, path: HEALTHCHECK_PATH }
 }
 
 function isValidHealthcheckResponse(statusCode, responseBody) {
   if (statusCode !== 200) return false
-
   try {
     const payload = JSON.parse(responseBody)
-    return (
-      payload?.jsonrpc === '2.0' &&
-      payload?.id === HEALTHCHECK_ID &&
-      payload?.result?.protocolVersion === LATEST_PROTOCOL_VERSION &&
-      typeof payload?.result?.serverInfo?.name === 'string' &&
-      typeof payload?.result?.serverInfo?.version === 'string'
-    )
+    return payload?.status === 'ok'
   } catch {
     return false
   }
 }
 
-function runHealthcheck(exit = process.exit) {
-  const body = createHealthcheckBody()
+function runHealthcheck(exit = process.exit, targetOptions = {}) {
+  let target
+  try {
+    target = resolveHealthcheckTarget(targetOptions)
+  } catch {
+    exit(1)
+    return
+  }
   let settled = false
   const finish = (healthy) => {
     if (settled) return
@@ -54,16 +71,12 @@ function runHealthcheck(exit = process.exit) {
 
   const request = http.request(
     {
-      host,
-      port,
-      path: mcpPath,
-      method: 'POST',
+      host: HEALTHCHECK_HOST,
+      port: target.port,
+      path: target.path,
+      method: 'GET',
       timeout: 4000,
-      headers: {
-        Accept: 'application/json, text/event-stream',
-        'Content-Type': 'application/json',
-        'Content-Length': Buffer.byteLength(body),
-      },
+      headers: { Accept: 'application/json' },
     },
     (response) => {
       const chunks = []
@@ -79,10 +92,7 @@ function runHealthcheck(exit = process.exit) {
       })
       response.on('end', () => {
         finish(
-          isValidHealthcheckResponse(
-            response.statusCode,
-            Buffer.concat(chunks).toString('utf8'),
-          ),
+          isValidHealthcheckResponse(response.statusCode, Buffer.concat(chunks).toString('utf8')),
         )
       })
     },
@@ -90,13 +100,13 @@ function runHealthcheck(exit = process.exit) {
 
   request.on('timeout', () => request.destroy(new Error('Healthcheck timed out')))
   request.on('error', () => finish(false))
-  request.end(body)
+  request.end()
 }
 
 module.exports = {
-  HEALTHCHECK_ID,
-  createHealthcheckBody,
+  HEALTHCHECK_PATH,
   isValidHealthcheckResponse,
+  resolveHealthcheckTarget,
   runHealthcheck,
 }
 

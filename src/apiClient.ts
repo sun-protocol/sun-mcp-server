@@ -1,150 +1,165 @@
-import axios, { AxiosRequestConfig, AxiosError } from 'axios'
-import type { ApiCallDetails, ApiClientResponse } from './types'
-import { config } from './config'
+import type { ApiCallDetails, ApiClientResponse, ApiCredentials } from './types'
+import { readBoundedResponseText } from './utils/httpClient'
 import type { OpenAPIV3 } from 'openapi-types'
 import { safeErrorCode, safeUrlForLogging } from './utils/logging'
+import { isValidOpenApiPath, isValidPathParameter } from './utils/openApiPath'
+import { openApiSchemaToZod } from './utils/openApiZod'
 
-/**
- * Applies security requirements to an API request based on OpenAPI security definitions
- * @param requestConfig Axios request configuration to modify
- * @param securityRequirements Security requirements from OpenAPI operation
- * @param securitySchemes Security schemes definitions from OpenAPI components
- */
-async function applySecurity(
-  requestConfig: AxiosRequestConfig,
+interface OutboundRequestState {
+  headers: Record<string, string>
+  queryParams: URLSearchParams
+}
+
+function applySecurity(
+  requestState: OutboundRequestState,
   securityRequirements: OpenAPIV3.SecurityRequirementObject[] | null,
   securitySchemes: Record<string, OpenAPIV3.SecuritySchemeObject> | undefined,
-): Promise<boolean> {
+  credentials?: ApiCredentials,
+): boolean {
   if (!securityRequirements || securityRequirements.length === 0) {
     return true
   }
 
-  if (!securitySchemes) {
-    console.error('Security requirements defined but no security schemes available')
-    return false
-  }
-
-  // Loop through the security requirements to find one we can satisfy
   for (const requirement of securityRequirements) {
-    // Each requirement is an AND of multiple schemes (all must be satisfied)
+    const headers = { ...requestState.headers }
+    const queryParams = new URLSearchParams(requestState.queryParams)
     const schemeNames = Object.keys(requirement)
     let allSchemesSatisfied = true
 
     for (const schemeName of schemeNames) {
-      console.error(`Attempting to apply security scheme: ${schemeName}`)
-
-      // Get the security scheme definition
-      const scheme = securitySchemes[schemeName]
+      const scheme =
+        securitySchemes && Object.prototype.hasOwnProperty.call(securitySchemes, schemeName)
+          ? securitySchemes[schemeName]
+          : undefined
       if (!scheme) {
-        console.error(`Security scheme '${schemeName}' not found in OpenAPI definitions`)
         allSchemesSatisfied = false
         break
       }
 
-      if (!requestConfig.headers) {
-        requestConfig.headers = {}
+      const named = credentials?.securityCredentials
+      const configuredScheme = credentials?.securitySchemeName?.trim()
+      const apiKeyFallback =
+        configuredScheme && configuredScheme === schemeName ? credentials?.apiKey : undefined
+      const credential =
+        named && Object.prototype.hasOwnProperty.call(named, schemeName)
+          ? named[schemeName]
+          : apiKeyFallback
+      if (typeof credential !== 'string' || !credential.trim()) {
+        allSchemesSatisfied = false
+        break
       }
 
-      // Apply security based on the scheme type
       switch (scheme.type) {
-        case 'apiKey': {
-          const apiKey = config.securityCredentials?.[schemeName] || config.apiKey
-          if (!apiKey) {
-            console.error(`No API key found for scheme '${schemeName}'`)
-            allSchemesSatisfied = false
-            break
-          }
-
+        case 'apiKey':
           if (scheme.in === 'header') {
-            requestConfig.headers[scheme.name] = apiKey
-            console.error(`Applied API Key header '${scheme.name}' for scheme: ${schemeName}`)
+            headers[scheme.name] = credential
           } else if (scheme.in === 'query') {
-            requestConfig.params = { ...(requestConfig.params || {}), [scheme.name]: apiKey }
-            console.error(`Applied API Key query param '${scheme.name}' for scheme: ${schemeName}`)
+            queryParams.set(scheme.name, credential)
           } else if (scheme.in === 'cookie') {
-            const cookieValue = `${scheme.name}=${apiKey}`
-            requestConfig.headers['Cookie'] = requestConfig.headers['Cookie']
-              ? `${requestConfig.headers['Cookie']}; ${cookieValue}`
+            const cookieValue = `${scheme.name}=${credential}`
+            headers['Cookie'] = headers['Cookie']
+              ? `${headers['Cookie']}; ${cookieValue}`
               : cookieValue
-            console.error(`Applied API Key cookie '${scheme.name}' for scheme: ${schemeName}`)
-          }
-          break
-        }
-
-        case 'http': {
-          const authCred = config.securityCredentials?.[schemeName] || config.apiKey
-          if (!authCred) {
-            console.error(`No credentials found for scheme '${schemeName}'`)
-            allSchemesSatisfied = false
-            break
-          }
-
-          if (scheme.scheme?.toLowerCase() === 'basic') {
-            const credentials = authCred.includes(':')
-              ? Buffer.from(authCred).toString('base64')
-              : Buffer.from(`${authCred}:password`).toString('base64')
-            requestConfig.headers['Authorization'] = `Basic ${credentials}`
-            console.error(`Applied Basic auth for scheme: ${schemeName}`)
-          } else if (scheme.scheme?.toLowerCase() === 'bearer') {
-            requestConfig.headers['Authorization'] = `Bearer ${authCred}`
-            console.error(`Applied Bearer token for scheme: ${schemeName}`)
           } else {
-            console.error(`Unsupported HTTP auth scheme: ${scheme.scheme}`)
             allSchemesSatisfied = false
           }
           break
-        }
 
-        case 'oauth2': {
-          const oauthToken = config.securityCredentials?.[schemeName] || config.apiKey
-          if (!oauthToken) {
-            console.error(`No OAuth token found for scheme '${schemeName}'`)
+        case 'http':
+          if (scheme.scheme?.toLowerCase() === 'basic') {
+            const encoded = credential.includes(':')
+              ? Buffer.from(credential).toString('base64')
+              : Buffer.from(`${credential}:`).toString('base64')
+            headers['Authorization'] = `Basic ${encoded}`
+          } else if (scheme.scheme?.toLowerCase() === 'bearer') {
+            headers['Authorization'] = `Bearer ${credential}`
+          } else {
             allSchemesSatisfied = false
-            break
           }
-
-          requestConfig.headers['Authorization'] = `Bearer ${oauthToken}`
-          console.error(`Applied OAuth2 token for scheme: ${schemeName}`)
           break
-        }
 
-        case 'openIdConnect': {
-          const oidcToken = config.securityCredentials?.[schemeName] || config.apiKey
-          if (!oidcToken) {
-            console.error(`No OpenID Connect token found for scheme '${schemeName}'`)
-            allSchemesSatisfied = false
-            break
-          }
-
-          requestConfig.headers['Authorization'] = `Bearer ${oidcToken}`
-          console.error(`Applied OpenID Connect token for scheme: ${schemeName}`)
+        case 'oauth2':
+        case 'openIdConnect':
+          headers['Authorization'] = `Bearer ${credential}`
           break
-        }
 
         default:
-          console.error(`Unsupported security scheme type: ${(scheme as any).type}`)
           allSchemesSatisfied = false
       }
 
-      if (!allSchemesSatisfied) {
-        break
-      }
+      if (!allSchemesSatisfied) break
     }
 
     if (allSchemesSatisfied) {
-      // We found and applied a security requirement that we could satisfy
+      requestState.headers = headers
+      requestState.queryParams = queryParams
       return true
     }
   }
 
-  // If we get here, we tried all requirements but couldn't satisfy any
-  console.error(`Could not satisfy any security requirements. API call may fail.`)
   return false
+}
+
+function appendQueryParameter(
+  query: URLSearchParams,
+  { name, style = 'form', explode = style === 'form' }: OpenAPIV3.ParameterObject,
+  value: unknown,
+): void {
+  if (value === undefined || value === null) return
+  if (typeof value !== 'object') {
+    query.append(name, String(value))
+    return
+  }
+
+  const entries = Object.entries(value)
+  if (entries.some(([, item]) => item !== null && typeof item === 'object')) {
+    throw new Error('Nested query values have no defined OpenAPI serialization')
+  }
+  const separator = style === 'spaceDelimited' ? ' ' : style === 'pipeDelimited' ? '|' : ','
+  if (Array.isArray(value)) {
+    if (explode) {
+      for (const item of value) query.append(name, String(item))
+    } else {
+      query.append(name, value.join(separator))
+    }
+  } else if (style === 'deepObject' || explode) {
+    for (const [key, item] of entries) {
+      query.append(style === 'deepObject' ? `${name}[${key}]` : key, String(item))
+    }
+  } else {
+    query.append(name, entries.flat().join(separator))
+  }
+}
+
+function parseResponseData(rawText: string, contentType: string | null): unknown {
+  if (!rawText) return undefined
+  const trimmed = rawText.trim()
+  if (contentType?.toLowerCase().includes('json') || /^[[{]/.test(trimmed)) {
+    try {
+      return JSON.parse(rawText)
+    } catch {
+      return rawText
+    }
+  }
+  return rawText
+}
+
+function isTimeoutError(error: any): boolean {
+  const name = error?.name
+  const code = error?.cause?.code ?? error?.code
+  return (
+    name === 'TimeoutError' ||
+    name === 'AbortError' ||
+    code === 'UND_ERR_CONNECT_TIMEOUT' ||
+    code === 'UND_ERR_HEADERS_TIMEOUT' ||
+    code === 'UND_ERR_BODY_TIMEOUT' ||
+    code === 'ETIMEDOUT'
+  )
 }
 
 export async function executeApiCall(
   details: ApiCallDetails,
-  mcpInput: Record<string, any>, // The raw input object from MCP
+  mcpInput: Record<string, any>,
 ): Promise<ApiClientResponse> {
   const {
     method,
@@ -155,142 +170,220 @@ export async function executeApiCall(
     disableXMcp,
     parameters,
     requestBody,
+    compiledParamSchemas,
+    compiledBodySchema,
     securityRequirements,
     securitySchemes,
   } = details
 
-  // Input validation
   if (!method) {
     return { success: false, statusCode: 400, error: 'API call details missing HTTP method' }
   }
-
   if (!pathTemplate) {
     return { success: false, statusCode: 400, error: 'API call details missing path template' }
   }
-
   if (!serverUrl) {
     return { success: false, statusCode: 400, error: 'API call details missing server URL' }
   }
+  if (!isValidOpenApiPath(pathTemplate)) {
+    return {
+      success: false,
+      statusCode: 400,
+      error: 'Invalid OpenAPI path template: must be a relative path starting with a single "/"',
+    }
+  }
 
-  // Ensure mcpInput is a valid object
+  let expectedServerUrl: URL
+  try {
+    expectedServerUrl = new URL(serverUrl)
+  } catch {
+    return {
+      success: false,
+      statusCode: 400,
+      error: 'Invalid target server URL: must be an absolute HTTP(S) URL',
+    }
+  }
+
+  if (expectedServerUrl.protocol !== 'http:' && expectedServerUrl.protocol !== 'https:') {
+    return {
+      success: false,
+      statusCode: 400,
+      error: `Unsupported target server protocol: ${expectedServerUrl.protocol}`,
+    }
+  }
+
   if (!mcpInput || typeof mcpInput !== 'object' || Array.isArray(mcpInput)) {
-    console.error(`Invalid input type: ${typeof mcpInput}. Expected an object.`)
     return { success: false, statusCode: 400, error: 'Invalid input: expected an object' }
   }
 
-  // Normalize the input object to handle different formats
-  // Some MCP clients might send parameters differently
   const normalizedInput = { ...mcpInput }
+  const expectedBasePath = expectedServerUrl.pathname.replace(/\/+$/, '')
+  let substitutedPath = pathTemplate
+  const queryParams = new URLSearchParams()
+  const headers: Record<string, string> = {}
+  let body: unknown = undefined
 
-  let url = `${serverUrl}${pathTemplate}`
-  const queryParams: Record<string, any> = {}
-  const headers: Record<string, any> = {}
-  let body: any = undefined
-
-  console.error(`Executing API call for tool: ${details.method} ${details.pathTemplate}`)
-  console.error(`MCP input keys: ${Object.keys(normalizedInput).join(', ') || '(none)'}`)
-
-  // Map MCP input back to HTTP request components
   for (const paramDef of parameters) {
     const paramName = paramDef.name
     const paramValue = normalizedInput[paramName]
 
     if (paramValue !== undefined) {
-      // Only map if present in MCP input
-      // Validate parameter value according to schema if possible
-      if (paramDef.schema) {
-        const validationError = validateParameterValue(paramValue, paramDef)
-        if (validationError) {
+      const location = paramDef.in || 'query'
+      const validator =
+        compiledParamSchemas?.[`${location}:${paramName}`] ??
+        (paramDef.schema && !('$ref' in paramDef.schema)
+          ? openApiSchemaToZod(paramDef.schema)
+          : undefined)
+      if (validator) {
+        const parsed = validator.safeParse(paramValue)
+        if (!parsed.success) {
+          const issue = parsed.error.issues[0]?.message || 'invalid value'
           return {
             success: false,
             statusCode: 400,
-            error: `Parameter '${paramName}': ${validationError}`,
+            error: `Parameter '${paramName}': ${issue}`,
           }
         }
       }
 
-      switch (paramDef.in) {
-        case 'path':
-          url = url.replace(`{${paramName}}`, encodeURIComponent(String(paramValue)))
-          break
-        case 'query':
-          queryParams[paramName] = paramValue
-          break
-        case 'header':
-          // Prevent header injection via CRLF in user-provided header values.
-          {
-            const headerValue = String(paramValue)
-            if (/[\r\n]/.test(headerValue)) {
-              return {
-                success: false,
-                statusCode: 400,
-                error: `Invalid header value for parameter: ${paramName}`,
-              }
+      switch (location) {
+        case 'path': {
+          const rawSegment = String(paramValue)
+          if (!isValidPathParameter(rawSegment)) {
+            return {
+              success: false,
+              statusCode: 400,
+              error: `Invalid path parameter value for: ${paramName}`,
             }
-            headers[paramName] = headerValue
+          }
+          substitutedPath = substitutedPath
+            .split(`{${paramName}}`)
+            .join(encodeURIComponent(rawSegment))
+          break
+        }
+        case 'query':
+          try {
+            appendQueryParameter(queryParams, paramDef, paramValue)
+          } catch {
+            return {
+              success: false,
+              statusCode: 400,
+              error: `Unsupported nested query parameter: ${paramName}`,
+            }
           }
           break
-        case 'cookie':
-          // Cookie handling is more complex, often managed by agents or specific header logic
-          console.error(`Cookie parameter '${paramName}' handling not implemented.`)
+        case 'header': {
+          const headerValue = String(paramValue)
+          if (/[\r\n]/.test(headerValue)) {
+            return {
+              success: false,
+              statusCode: 400,
+              error: `Invalid header value for parameter: ${paramName}`,
+            }
+          }
+          headers[paramName] = headerValue
           break
+        }
+        case 'cookie': {
+          const cookieVal = String(paramValue)
+          if (/[\r\n;]/.test(cookieVal)) {
+            return {
+              success: false,
+              statusCode: 400,
+              error: `Invalid cookie value for parameter: ${paramName}`,
+            }
+          }
+          const cookiePair = `${paramName}=${cookieVal}`
+          headers['Cookie'] = headers['Cookie'] ? `${headers['Cookie']}; ${cookiePair}` : cookiePair
+          break
+        }
       }
     } else if (paramDef.required) {
-      console.error(`Error: Required parameter '${paramName}' missing in MCP input.`)
       return { success: false, statusCode: 400, error: `Missing required parameter: ${paramName}` }
     }
   }
 
-  // Map request body if defined and present in input
   if (requestBody && normalizedInput.requestBody !== undefined) {
-    // Validate request body against schema if available
-    const bodyValidationError = validateRequestBody(normalizedInput.requestBody, requestBody)
-    if (bodyValidationError) {
-      return {
-        success: false,
-        statusCode: 400,
-        error: `Request body validation failed: ${bodyValidationError}`,
+    const jsonSchema = requestBody.content?.['application/json']?.schema
+    const bodyValidator =
+      compiledBodySchema ??
+      (jsonSchema && !('$ref' in jsonSchema) ? openApiSchemaToZod(jsonSchema) : undefined)
+    if (bodyValidator) {
+      const parsedBody = bodyValidator.safeParse(normalizedInput.requestBody)
+      if (!parsedBody.success) {
+        const issue = parsedBody.error.issues[0]?.message || 'invalid request body'
+        return {
+          success: false,
+          statusCode: 400,
+          error: `Request body validation failed: ${issue}`,
+        }
       }
     }
-
-    // Assuming the nested 'requestBody' property in mcpInput holds the body
     body = normalizedInput.requestBody
-    // Assume application/json for now, get content type from requestBody definition if needed
     headers['Content-Type'] = 'application/json'
   } else if (requestBody?.required) {
-    console.error(`Error: Required requestBody missing in MCP input.`)
-    return { success: false, statusCode: 400, error: `Missing required request body` }
+    return { success: false, statusCode: 400, error: 'Missing required request body' }
   }
 
-  const requestConfig: AxiosRequestConfig = {
-    method: method as any, // Cast needed for Axios types
-    url: url,
-    params: queryParams,
-    headers: headers,
-    data: body,
-    timeout: requestTimeoutMs ?? config.requestTimeoutMs,
-    // Validate status to handle non-2xx as resolved promises
-    validateStatus: (status: number) => status >= 200 && status < 500, // Handle 4xx as well
+  if (substitutedPath !== pathTemplate && !isValidOpenApiPath(substitutedPath)) {
+    return { success: false, statusCode: 400, error: 'Invalid substituted OpenAPI path' }
   }
 
-  // Apply custom headers from configuration
-  const effectiveHeaders = customHeaders ?? config.customHeaders
-  if (effectiveHeaders && Object.keys(effectiveHeaders).length > 0) {
-    requestConfig.headers = { ...requestConfig.headers, ...effectiveHeaders }
-  }
-
-  // Add X-MCP header unless disabled
-  const shouldDisableXMcp = disableXMcp ?? config.disableXMcp
-  if (!shouldDisableXMcp) {
-    requestConfig.headers = { ...requestConfig.headers, 'X-MCP': '1' }
-  }
-
-  // Apply security before making the call
+  let finalUrl: URL
   try {
-    const securityApplied = await applySecurity(
-      requestConfig,
+    if (expectedServerUrl.search || expectedServerUrl.hash) {
+      finalUrl = new URL(expectedServerUrl.toString())
+      finalUrl.pathname = `${expectedBasePath}${substitutedPath}`
+    } else {
+      finalUrl = new URL(`${serverUrl.replace(/\/+$/, '')}${substitutedPath}`)
+    }
+  } catch {
+    return {
+      success: false,
+      statusCode: 400,
+      error: 'Failed to construct a valid request URL',
+    }
+  }
+
+  if (
+    finalUrl.protocol !== expectedServerUrl.protocol ||
+    finalUrl.origin !== expectedServerUrl.origin ||
+    finalUrl.username !== expectedServerUrl.username ||
+    finalUrl.password !== expectedServerUrl.password ||
+    (expectedBasePath !== '' &&
+      finalUrl.pathname !== expectedBasePath &&
+      !finalUrl.pathname.startsWith(`${expectedBasePath}/`))
+  ) {
+    return {
+      success: false,
+      statusCode: 400,
+      error: 'Resolved request URL origin or base path does not match configured serverUrl',
+    }
+  }
+
+  const effectiveHeaders: Record<string, string> = {
+    Accept: 'application/json',
+    ...headers,
+    ...customHeaders,
+  }
+
+  if (!disableXMcp) {
+    effectiveHeaders['X-MCP'] = '1'
+  }
+
+  const requestState: OutboundRequestState = {
+    headers: effectiveHeaders,
+    queryParams,
+  }
+
+  try {
+    const securityApplied = applySecurity(
+      requestState,
       securityRequirements,
       securitySchemes,
+      !details.credentials?.origin || details.credentials.origin === finalUrl.origin
+        ? details.credentials
+        : undefined,
     )
     if (!securityApplied && securityRequirements && securityRequirements.length > 0) {
       return {
@@ -300,198 +393,82 @@ export async function executeApiCall(
       }
     }
   } catch {
-    console.error('Security application failed')
     return { success: false, statusCode: 401, error: 'Security setup failed' }
   }
 
-  console.error(`Making HTTP request:`, {
-    method: requestConfig.method,
-    origin: safeUrlForLogging(serverUrl),
+  const requestUrl = new URL(finalUrl.toString())
+  for (const [key, value] of requestState.queryParams) {
+    requestUrl.searchParams.append(key, value)
+  }
+
+  if (requestUrl.username || requestUrl.password) {
+    const hasAuthHeader = Object.keys(requestState.headers).some(
+      (name) => name.toLowerCase() === 'authorization',
+    )
+    if (!hasAuthHeader) {
+      const userPass = `${decodeURIComponent(requestUrl.username)}:${decodeURIComponent(requestUrl.password)}`
+      requestState.headers['Authorization'] = `Basic ${Buffer.from(userPass).toString('base64')}`
+    }
+    requestUrl.username = ''
+    requestUrl.password = ''
+  }
+
+  const timeoutMs = requestTimeoutMs ?? 30_000
+
+  console.error('Making HTTP request:', {
+    method: method.toUpperCase(),
+    origin: safeUrlForLogging(finalUrl.origin),
     pathTemplate,
-    queryParameterNames: Object.keys(requestConfig.params || {}),
-    headerNames: Object.keys(requestConfig.headers || {}),
-    hasBody: requestConfig.data !== undefined,
+    queryParameterNames: parameters
+      .filter((param) => param.in === 'query' && normalizedInput[param.name] !== undefined)
+      .map((param) => param.name),
+    headerNames: Object.keys(requestState.headers),
+    hasBody: body !== undefined,
   })
 
   try {
-    const response = await axios(requestConfig)
+    const response = await globalThis.fetch(requestUrl.toString(), {
+      method: method.toUpperCase(),
+      headers: requestState.headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+      redirect: 'error',
+      signal: AbortSignal.timeout(timeoutMs),
+    })
 
-    console.error(`API response received: Status ${response.status}`)
+    const rawText = await readBoundedResponseText(response, 4 * 1024 * 1024)
+    const data = parseResponseData(rawText, response.headers.get('content-type'))
 
     if (response.status >= 200 && response.status < 300) {
       return {
         success: true,
         statusCode: response.status,
-        data: response.data,
-      }
-    } else {
-      // Handle 4xx client errors reported by the API
-      console.error(`API returned client error ${response.status}`)
-      return {
-        success: false,
-        statusCode: response.status,
-        error: `API Error ${response.status}`,
-        data: response.data, // Optionally include error data
+        data,
       }
     }
-  } catch (error) {
-    const axiosError = error as AxiosError
-    console.error('API call failed', { code: safeErrorCode(axiosError.code) })
 
-    if (axiosError.code === 'ECONNABORTED') {
-      const timeoutMs = requestTimeoutMs ?? config.requestTimeoutMs
+    return {
+      success: false,
+      statusCode: response.status,
+      error: `API Error ${response.status}`,
+      data,
+    }
+  } catch (error: any) {
+    console.error('API call failed', {
+      code: safeErrorCode(error?.cause?.code ?? error?.code),
+    })
+
+    if (isTimeoutError(error)) {
       return {
         success: false,
         statusCode: 504,
         error: `Target API timeout after ${timeoutMs}ms`,
       }
-    } else if (axiosError.response) {
-      // Errors during the request setup or >= 500 if validateStatus wasn't broad enough
-      return {
-        success: false,
-        statusCode: axiosError.response.status || 500,
-        error: `API Error ${axiosError.response.status || 500}`,
-        data: axiosError.response.data,
-      }
-    } else {
-      // Network error, DNS error, etc.
-      return {
-        success: false,
-        statusCode: 503, // Service Unavailable or similar
-        error: 'Network or request setup error',
-      }
+    }
+
+    return {
+      success: false,
+      statusCode: 503,
+      error: 'Network or request setup error',
     }
   }
-}
-
-/**
- * Validates a parameter value against its schema definition
- * @param value The parameter value to validate
- * @param paramDef The parameter definition from OpenAPI
- * @returns Error message or null if valid
- */
-function validateParameterValue(value: any, paramDef: OpenAPIV3.ParameterObject): string | null {
-  const schema = paramDef.schema as OpenAPIV3.SchemaObject
-  if (!schema) return null // No schema to validate against
-
-  // Type validation
-  if (schema.type === 'integer' || schema.type === 'number') {
-    if (typeof value !== 'number') {
-      return `expected ${schema.type}, got ${typeof value}`
-    }
-
-    if (schema.type === 'integer' && !Number.isInteger(value)) {
-      return 'must be an integer'
-    }
-
-    // Range check
-    if (schema.minimum !== undefined && value < schema.minimum) {
-      return `must be >= ${schema.minimum}`
-    }
-
-    if (schema.maximum !== undefined && value > schema.maximum) {
-      return `must be <= ${schema.maximum}`
-    }
-  } else if (schema.type === 'string') {
-    if (typeof value !== 'string') {
-      return `expected string, got ${typeof value}`
-    }
-
-    // Length check
-    if (schema.minLength !== undefined && value.length < schema.minLength) {
-      return `length must be >= ${schema.minLength}`
-    }
-
-    if (schema.maxLength !== undefined && value.length > schema.maxLength) {
-      return `length must be <= ${schema.maxLength}`
-    }
-
-    // Pattern check
-    if (schema.pattern && !new RegExp(schema.pattern).test(value)) {
-      return `must match pattern ${schema.pattern}`
-    }
-
-    // Format check
-    if (schema.format === 'date-time') {
-      const dateValue = new Date(value)
-      if (isNaN(dateValue.getTime())) {
-        return 'must be a valid date-time string'
-      }
-    } else if (schema.format === 'email') {
-      // Simple email validation
-      if (!value.includes('@')) {
-        return 'must be a valid email address'
-      }
-    }
-  } else if (schema.type === 'boolean') {
-    if (typeof value !== 'boolean') {
-      return `expected boolean, got ${typeof value}`
-    }
-  } else if (schema.type === 'array') {
-    if (!Array.isArray(value)) {
-      return `expected array, got ${typeof value}`
-    }
-
-    // Check array length
-    if (schema.minItems !== undefined && value.length < schema.minItems) {
-      return `array length must be >= ${schema.minItems}`
-    }
-
-    if (schema.maxItems !== undefined && value.length > schema.maxItems) {
-      return `array length must be <= ${schema.maxItems}`
-    }
-  }
-
-  // Enum check for any type
-  if (schema.enum && !schema.enum.includes(value)) {
-    return `must be one of: ${schema.enum.join(', ')}`
-  }
-
-  return null // No validation errors
-}
-
-/**
- * Validates a request body against its schema definition
- * @param body The request body to validate
- * @param requestBodyDef The request body definition from OpenAPI
- * @returns Error message or null if valid
- */
-function validateRequestBody(
-  body: any,
-  requestBodyDef: OpenAPIV3.RequestBodyObject,
-): string | null {
-  if (!requestBodyDef.content || !requestBodyDef.content['application/json']) {
-    // No JSON schema to validate against
-    return null
-  }
-
-  const schema = requestBodyDef.content['application/json'].schema as OpenAPIV3.SchemaObject
-  if (!schema) return null
-
-  // Basic type check
-  if (schema.type === 'object') {
-    if (!body || typeof body !== 'object' || Array.isArray(body)) {
-      return 'Request body must be an object'
-    }
-
-    // Check required properties
-    if (schema.required && Array.isArray(schema.required)) {
-      for (const requiredProp of schema.required) {
-        if (body[requiredProp] === undefined) {
-          return `Missing required property: ${requiredProp}`
-        }
-      }
-    }
-
-    // Property type validation could be added here
-    // This would involve recursively checking properties against schema.properties
-  } else if (schema.type === 'array') {
-    if (!Array.isArray(body)) {
-      return 'Request body must be an array'
-    }
-
-    // Array validation logic would go here
-  }
-
-  return null // No validation errors
 }

@@ -43,7 +43,7 @@ Connect any AI client to the TRON DeFi ecosystem through a single MCP endpoint. 
 - **Execute** — token swaps, liquidity add/remove, position management (wallet required)
 - **Contract** — read from or write to arbitrary TRON smart contracts
 
-The server supports **stdio** (local) and **Streamable HTTP** (remote) transports. Without a wallet configured, it runs in read-only mode — safe for exploration and data queries.
+The server supports **stdio** (local) and **Streamable HTTP** (remote) transports. Without a wallet, the server omits wallet-dependent tools. Set `MCP_READ_ONLY=true` to restrict custom OpenAPI tools to GET, HEAD and OPTIONS as well.
 
 ## Quick Start
 
@@ -54,7 +54,7 @@ The fastest way to try SUN MCP Server — no installation, no configuration. SUN
 **Point your client to the official endpoint:**
 
 ```bash
-claude mcp add --transport http sun-mcp-server https://mcp.sun.io/
+claude mcp add --transport http sun-mcp-server https://mcp.sun.io/mcp
 ```
 
 This gives you access to all read-only tools: token prices, pool data, positions, quoting, and more. No wallet is configured on the hosted instance, so write operations (swaps, liquidity) are not available.
@@ -62,7 +62,7 @@ This gives you access to all read-only tools: token prices, pool data, positions
 **curl example** — call the `getPrice` tool via MCP JSON-RPC:
 
 ```bash
-curl -X POST https://mcp.sun.io/ \
+curl -X POST https://mcp.sun.io/mcp \
   -H "Content-Type: application/json" \
   -H "Accept: application/json, text/event-stream" \
   -d '{
@@ -117,7 +117,7 @@ npm install -g @sun-protocol/sun-mcp-server
 
 #### Wallet Configuration
 
-Without a wallet, the server works in **read-only mode** — you can query prices, pools, positions, and more.
+The bundled SUN.IO tools support price, pool and position queries without a wallet. In stdio and authenticated HTTP deployments, custom OpenAPI write operations can still be available. Set `MCP_READ_ONLY=true` to omit them.
 
 Wallets are managed through [`agent-wallet`](https://github.com/BofAI/agent-wallet?tab=readme-ov-file#quick-start) file-backed configuration. Install and configure `agent-wallet` first. This repository no longer reads or maps legacy `TRON_PRIVATE_KEY`, `TRON_MNEMONIC`, or `TRON_MNEMONIC_ACCOUNT_INDEX` wallet variables.
 
@@ -127,7 +127,7 @@ Wallets are managed through [`agent-wallet`](https://github.com/BofAI/agent-wall
 #### Network Configuration
 
 - `TRON_NETWORK` — optional network override, defaults to `mainnet`
-- `TRON_GRID_API_KEY` — optional TronGrid API key for higher-rate mainnet access
+- `TRON_GRID_API_KEY` — optional API key for the official TronGrid endpoint of the selected network
 - `TRON_RPC_URL` — optional custom TRON RPC endpoint
 
 Example:
@@ -135,7 +135,7 @@ Example:
 ```bash
 export TRON_NETWORK=mainnet
 export TRON_GRID_API_KEY="<YOUR_TRONGRID_API_KEY_HERE>"
-export TRON_RPC_URL=https://your-tron-rpc.example
+export TRON_RPC_URL=https://api.trongrid.io
 ```
 
 **stdio** — the MCP client spawns and manages the server process automatically. No manual server management needed.
@@ -156,15 +156,20 @@ Environment variables passed via `-e` are injected into the server process. Clau
 > claude mcp add sun-mcp-server -- npx -y @sun-protocol/sun-mcp-server
 > ```
 
-**Streamable HTTP** — run a persistent HTTP server, useful for sharing one endpoint across a team or deploying in Docker / Kubernetes.
+**Streamable HTTP** — run a persistent HTTP server, useful for sharing one endpoint across a team or deploying in Docker / Kubernetes. Streamable HTTP enforces Bearer token authentication by default (`MCP_AUTH_TOKEN` / `--authToken`).
 
 ```bash
-# Start the server
-sun-mcp-server --transport streamable-http --host 127.0.0.1 --port 8080 --mcpPath /
+# Start the server with Bearer authentication
+MCP_AUTH_TOKEN="replace-with-strong-secret" \
+  sun-mcp-server --transport streamable-http --host 127.0.0.1 --port 8080 --mcpPath /
 
 # Register it with your MCP client
-claude mcp add --transport http sun-mcp-server http://127.0.0.1:8080/
+claude mcp add --transport http sun-mcp-server http://127.0.0.1:8080/ \
+  --header "Authorization: Bearer replace-with-strong-secret"
 ```
+
+> For public, credential-free read-only hosting only (no wallet, no API credentials, no write tools), you may explicitly opt in with `MCP_ALLOW_UNAUTHENTICATED_HTTP=true` and `MCP_READ_ONLY=true`. Unauthenticated HTTP startup is strictly rejected whenever a wallet, outbound API credentials, or write tools are enabled.
+> Anonymous HTTP accepts the bundled `User-Agent: OpenAPI-MCP-Client/1.0` header. For other configured upstream headers, URL userinfo, or fixed query parameters on an upstream URL, use Bearer-authenticated HTTP or stdio. Clients can still pass ordinary OpenAPI query parameters to public read tools.
 
 Without `--config` or `CONFIG_FILE`, the CLI checks `openapi-mcp.json`, `.openapi-mcp.json`,
 and `config.json` in the working directory, in that order, before falling back to the bundled
@@ -173,15 +178,18 @@ and `config.json` in the working directory, in that order, before falling back t
 uses `stdio`; the Docker image explicitly overrides it with `MCP_TRANSPORT=streamable-http`.
 When the configured MCP path is `/` or `/mcp`, both URLs are accepted.
 
-> For external access (e.g. from other machines or containers), bind to `0.0.0.0` instead of `127.0.0.1`.
+> For external access (e.g. from other machines or containers), bind to `0.0.0.0` instead of `127.0.0.1` and always configure `MCP_AUTH_TOKEN`.
 
-**Docker** — the production image listens on `0.0.0.0:8080` and serves MCP at both `/` and `/mcp`.
+**Docker** — the production image (pinned to Node.js `24.22.3` with November 2026 security fixes) listens on `0.0.0.0:8080` and serves MCP at both `/` and `/mcp`.
 
 ```bash
 docker build -t sun-mcp-server:local .
-docker run --rm -p 8080:8080 sun-mcp-server:local
+docker run --rm -p 8080:8080 \
+  -e MCP_AUTH_TOKEN="replace-with-strong-secret" \
+  sun-mcp-server:local
 
-claude mcp add --transport http sun-mcp-server http://127.0.0.1:8080/
+claude mcp add --transport http sun-mcp-server http://127.0.0.1:8080/ \
+  --header "Authorization: Bearer replace-with-strong-secret"
 ```
 
 The image includes the bundled OpenAPI specification and a protocol-level health check.
@@ -190,10 +198,14 @@ Override `MCP_SERVER_PORT`, `MCP_SERVER_PATH`, or other runtime environment vari
 requests and drains all in-flight read and write tool calls before exiting. Set
 `MCP_SHUTDOWN_TIMEOUT_MS` to control the force-exit deadline (default: `5000`).
 
+The bundled health check follows the server's effective CLI configuration when the server runs as PID 1. With `--init` or a custom entrypoint, set `MCP_SERVER_PORT` to the actual listening port. If you set `CONFIG_FILE`, use the same file the server loads. On hosts with several instances, give each probe its own instance's port and configuration file.
+
 Tag pushes publish multi-platform images through GitHub Actions:
 
 - `test-v*` publishes the `test` image tag.
 - `v*` publishes the full Git tag, for example `v1.2.1`.
+
+The CI `build-and-push` workflow passes `MCP_DEFAULT_READ_ONLY=true` and `MCP_DEFAULT_ALLOW_UNAUTHENTICATED_HTTP=true` as Docker build arguments for the official public read-only image (local `docker build` keeps both `false` by default). With forced read-only mode enabled, the server skips wallet initialization. Turning it off enables capability discovery: an active wallet, an exposed write operation, or configured private upstream access requires `MCP_AUTH_TOKEN`. A credential-free, read-only tool set can still start anonymously when anonymous HTTP is explicitly enabled.
 
 Configure `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` as repository secrets. The default
 repository is `sunprotocolhub/sun-mcp-server`; set the optional `DOCKER_IMAGE` repository variable
@@ -257,17 +269,7 @@ Add to your MCP configuration file (`~/Library/Application Support/Claude/claude
 }
 ```
 
-**Remote HTTP** (if using a hosted or self-hosted HTTP endpoint):
-
-```json
-{
-  "mcpServers": {
-    "sun-mcp-server": {
-      "url": "http://127.0.0.1:8080/"
-    }
-  }
-}
-```
+**Remote HTTP:** In Claude's connector settings, add the public HTTPS endpoint for the self-hosted server. For a protected service, add an `Authorization` request header with the value `Bearer <your MCP_AUTH_TOKEN>`. Remote connectors connect from Anthropic's network. For a server running only on your machine, use the local stdio configuration above. For the hosted anonymous SUN.IO endpoint, omit the header. [Claude remote connector setup](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp)
 
 ### Cursor
 
@@ -289,13 +291,16 @@ Add to `.cursor/mcp.json` in your project root:
 }
 ```
 
-**Remote HTTP:**
+**Protected local HTTP:** Make `MCP_AUTH_TOKEN` available to the Cursor process. Cursor substitutes its value when connecting. For an anonymous public endpoint, use its URL and omit `headers`. [Cursor MCP configuration](https://cursor.com/docs/mcp)
 
 ```json
 {
   "mcpServers": {
     "sun-mcp-server": {
-      "url": "http://127.0.0.1:8080/"
+      "url": "http://127.0.0.1:8080/",
+      "headers": {
+        "Authorization": "Bearer ${env:MCP_AUTH_TOKEN}"
+      }
     }
   }
 }
@@ -377,7 +382,7 @@ Both tools are read-only and do not require a wallet.
 
 Key tools:
 
-- `sunswap_swap` — higher-level swap that handles route computation and execution in one call
+- `sunswap_swap` — automatic routing. In SunKit 1.2.0 the Universal Router branch uses the output asset from the quote without verifying it against the requested token. A faulty quote can result in a different asset. Use `sunswap_swap_exact_input` when a fixed route is required.
 - `sunswap_swap_exact_input` — execute an exact-input swap via the smart router
 
 Swap tools can operate in:
@@ -446,27 +451,27 @@ This reduces client-side orchestration and keeps the MCP interface simpler than 
 
 ## Troubleshooting
 
-**Write tools fail with "no wallet configured"**
-You are running in read-only mode. Set exactly one wallet source (`AGENT_WALLET_PRIVATE_KEY`, `AGENT_WALLET_MNEMONIC`, or `AGENT_WALLET_PASSWORD`) and restart the server.
+**Wallet tools unavailable after an upgrade**
 
-**Server rejects startup with "conflicting wallet modes"**
-More than one wallet source is set. Remove the extras so that only one of the three wallet environment variable groups is present.
+Forced read-only mode skips wallet initialization. For a signing deployment, configure a supported agent-wallet v3 provider, then verify the active TRON address before enabling writes.
+
+For a v2 `local_secure` wallet, back up the entire original wallet directory and keep it intact. Create the v3 configuration in a separate `AGENT_WALLET_DIR`. Provision the same account using its recovery material through a supported provider's secure import flow, or connect an existing signer for that account. Compare its public TRON address with the original. If you only have the encrypted v2 store and its password, retain the v2 setup for recovery. Renaming the entry or setting `AGENT_WALLET_PASSWORD` does not migrate the keystore. Keep recovery material out of command-line arguments and logs.
 
 **Too many tools — LLM context or token limit exceeded**
 Use `--whitelist` / `--blacklist` (or the `MCP_WHITELIST_OPERATIONS` / `MCP_BLACKLIST_OPERATIONS` environment variables) to limit which OpenAPI tools are exposed. For example, `--whitelist "getPools,getTokenPrice,GET:/apiv2/tokens/*"` keeps only the tools you need.
 
 **API requests time out or return empty results**
-Check `TRON_RPC_URL` and `TRON_GRID_API_KEY`. The default public TronGrid endpoint has rate limits. For production use, supply your own API key or a dedicated RPC endpoint.
+Check `TRON_RPC_URL` and `TRON_GRID_API_KEY`. Public RPC endpoints have rate limits. For production use, supply your own API key or a dedicated RPC endpoint.
 
 **Connection refused on Streamable HTTP**
 Verify `MCP_SERVER_HOST`, `MCP_SERVER_PORT`, and `MCP_SERVER_PATH` match what your client is connecting to. If the server binds to `127.0.0.1`, it will not be reachable from other machines — use `0.0.0.0` for external access.
 
 ## Security Considerations
 
-- Treat `AGENT_WALLET_PRIVATE_KEY`, `AGENT_WALLET_MNEMONIC`, and `AGENT_WALLET_PASSWORD` as production secrets.
-- Configure exactly one wallet source at a time. The server rejects conflicting wallet modes.
+- Treat private keys, mnemonic phrases and signer credentials as production secrets.
+- Configure the intended wallet provider and verify the active address before enabling signing.
 - Prefer read-only deployments when you only need market data or position inspection.
 - Do not expose a write-enabled Streamable HTTP deployment directly to the public internet without authentication and transport security.
-- If you use `AGENT_WALLET_PASSWORD`, keep `AGENT_WALLET_DIR` on encrypted storage where possible.
+- Restrict access to the wallet directory and its backups.
 - Review any custom RPC endpoint before use. A malicious or misconfigured RPC can degrade reliability or leak metadata.
 - Log carefully. Avoid writing secrets, raw signed payloads, or sensitive wallet paths to logs.

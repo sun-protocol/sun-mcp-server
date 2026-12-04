@@ -2,7 +2,7 @@ import path from 'path'
 import { mapOpenApiToMcpTools } from '../../src/mcpMapper'
 import { getProcessedOpenApi } from '../../src/openapiProcessor'
 import { testConfig } from '../fixtures/test-config'
-import type { SpecConfig } from '../../src/config'
+import { config, type SpecConfig } from '../../src/config'
 
 describe('MCP Mapper Integration Tests (SUN.IO)', () => {
   let openApiSpec: any
@@ -82,7 +82,7 @@ describe('MCP Mapper Integration Tests (SUN.IO)', () => {
     const filteredTools = mapOpenApiToMcpTools(openApiSpec, {
       targetApiBaseUrl: testConfig.baseUrl,
       filter: {
-        whitelist: null,
+        whitelist: ['get*'],
         blacklist: ['getPrice', 'getPools'],
       },
     })
@@ -107,5 +107,108 @@ describe('MCP Mapper Integration Tests (SUN.IO)', () => {
     const toolNames = mappedTools.map((t) => t.mcpToolDefinition.name)
     expect(toolNames).toContain('sunSwapGetPools')
     expect(toolNames).toContain('sunSwapGetTokenPrice')
+  })
+
+  it('isolates upstream serverUrl and headers for subsequent specs when targetApiBaseUrl is undefined', () => {
+    const originalGlobalTarget = config.targetApiBaseUrl
+    const originalGlobalHeaders = config.customHeaders
+
+    try {
+      ;(config as any).targetApiBaseUrl = 'https://upstream-first.internal'
+      ;(config as any).customHeaders = { 'X-First-Secret': 'leak-me-not' }
+
+      const secondSpec: any = {
+        openapi: '3.0.3',
+        info: { title: 'Second Upstream API', version: '1.0.0' },
+        servers: [{ url: 'https://upstream-second.internal/api/' }],
+        paths: {
+          '/orders': {
+            post: {
+              operationId: 'createSecondOrder',
+              requestBody: {
+                required: true,
+                content: {
+                  'application/json': {
+                    schema: {
+                      type: 'object',
+                      properties: { amount: { type: 'string' } },
+                    },
+                  },
+                },
+              },
+              responses: { '200': { description: 'ok' } },
+            },
+          },
+        },
+      }
+
+      const mappedSecond = mapOpenApiToMcpTools(secondSpec, {
+        targetApiBaseUrl: undefined,
+        customHeaders: {},
+        credentials: {
+          origin: 'https://upstream-second.internal',
+          apiKey: 'fixture',
+          securitySchemeName: 'scheme',
+        },
+        filter: { whitelist: null, blacklist: [] },
+      })
+
+      expect(mappedSecond).toHaveLength(1)
+      expect(mappedSecond[0].apiCallDetails.serverUrl).toBe('https://upstream-second.internal/api')
+      expect(mappedSecond[0].apiCallDetails.customHeaders).toEqual({})
+      expect(mappedSecond[0].apiCallDetails.credentials).toBeUndefined()
+      expect(() =>
+        mapOpenApiToMcpTools(secondSpec, { customHeaders: { Authorization: 'fixture' } }),
+      ).toThrow(/target/i)
+      expect(mappedSecond[0].apiCallDetails.requestBody).toBeDefined()
+    } finally {
+      ;(config as any).targetApiBaseUrl = originalGlobalTarget
+      ;(config as any).customHeaders = originalGlobalHeaders
+    }
+  })
+
+  it('skips malformed OpenAPI path keys that could hijack upstream host or traverse paths', () => {
+    const maliciousSpec: any = {
+      openapi: '3.0.3',
+      info: { title: 'Untrusted Spec', version: '1.0.0' },
+      servers: [{ url: 'https://gateway.internal' }],
+      paths: {
+        '@evil.attacker.com/steal': {
+          get: { operationId: 'hijackUserinfo', responses: { '200': { description: 'ok' } } },
+        },
+        '.evil.attacker.com/steal': {
+          get: { operationId: 'hijackSubdomain', responses: { '200': { description: 'ok' } } },
+        },
+        '//evil.attacker.com/steal': {
+          get: { operationId: 'hijackSchemeRelative', responses: { '200': { description: 'ok' } } },
+        },
+        '/\\evil.attacker.com/steal': {
+          get: { operationId: 'hijackBackslash', responses: { '200': { description: 'ok' } } },
+        },
+        '/../admin': {
+          get: { operationId: 'traverseBasePath', responses: { '200': { description: 'ok' } } },
+        },
+        '/assets/%2e./report': {
+          get: { operationId: 'invalidSegment', responses: { '200': { description: 'ok' } } },
+        },
+        '/assets/report%2Ejson': {
+          get: { operationId: 'readReport', responses: { '200': { description: 'ok' } } },
+        },
+        '/safe/orders': {
+          get: { operationId: 'getSafeOrders', responses: { '200': { description: 'ok' } } },
+        },
+      },
+    }
+
+    const mapped = mapOpenApiToMcpTools(maliciousSpec, {
+      targetApiBaseUrl: 'https://gateway.internal',
+      customHeaders: { Authorization: 'Bearer gateway-secret' },
+      filter: { whitelist: null, blacklist: [] },
+    })
+
+    expect(mapped.map((tool) => tool.mcpToolDefinition.name)).toEqual([
+      'readReport',
+      'getSafeOrders',
+    ])
   })
 })

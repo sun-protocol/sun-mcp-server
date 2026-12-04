@@ -10,9 +10,6 @@ if (!process.env.DEBUG_TESTS) {
 // Set test environment variables
 process.env.NODE_ENV = 'test';
 
-// Create global mock objects as needed
-global.fetch = jest.fn();
-
 // Extended Jest matchers or utilities if needed
 expect.extend({
   toBeValidUrl: (received) => {

@@ -95,4 +95,38 @@ describe('SUN.IO MCP Server Integration Tests', () => {
     result = await invokeToolForTest(transport, 'getPrice', 'invalid' as any)
     expect(result).toBeDefined()
   })
+
+  it('returns structured isError tool results with upstream message details on OpenAPI failures', async () => {
+    const { SunAPI, SunKit } = require('@sun-protocol/sun-kit')
+    const { executeApiCall } = require('../../src/apiClient') as { executeApiCall: jest.Mock }
+    const { createMcpServer } = require('../../src/server') as typeof import('../../src/server')
+    executeApiCall.mockResolvedValueOnce({
+      success: false,
+      statusCode: 404,
+      error: 'API Error 404',
+      data: { msg: 'Pool address does not exist' },
+    })
+    const toolSpy = jest.spyOn(McpServer.prototype, 'tool')
+    try {
+      const openapiSpec = await getProcessedOpenApi(testSpecConfig)
+      const tools = mapOpenApiToMcpTools(openapiSpec, {
+        targetApiBaseUrl: testConfig.baseUrl,
+        filter: { whitelist: ['getPools'], blacklist: [] },
+      })
+      createMcpServer(openapiSpec, tools, { api: new SunAPI(), kit: new SunKit() }, false, {
+        walletConfigured: false,
+        readOnly: true,
+        builtinFilter: { whitelist: [], blacklist: [] },
+      })
+      const registered = toolSpy.mock.calls.find(([name]) => name === 'getPools')
+      expect(registered).toBeDefined()
+      const handler = registered![registered!.length - 1] as (args: any) => Promise<any>
+      const result = await handler({})
+      expect(result.isError).toBe(true)
+      expect(result.content?.[0]?.text).toContain('Resource not found: API Error 404')
+      expect(result.content?.[0]?.text).toContain('Pool address does not exist')
+    } finally {
+      toolSpy.mockRestore()
+    }
+  })
 })

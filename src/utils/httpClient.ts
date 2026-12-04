@@ -1,77 +1,176 @@
-import fetch from 'node-fetch'
+import { BlockList, isIP } from 'node:net'
 import { safeUrlForLogging } from './logging'
 
 const DEFAULT_FETCH_TIMEOUT_MS = 10000
 const DEFAULT_MAX_BYTES = 2 * 1024 * 1024 // 2MB
+const MAX_REDIRECT_HOPS = 5
+const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308])
 
-function isPrivateOrLocalHost(hostname: string): boolean {
-  const host = hostname.toLowerCase()
-  if (host === 'localhost' || host === '127.0.0.1' || host === '::1') {
-    return true
-  }
+const nonPublic = new BlockList()
+for (const [address, prefix] of [
+  ['0.0.0.0', 8],
+  ['10.0.0.0', 8],
+  ['100.64.0.0', 10],
+  ['127.0.0.0', 8],
+  ['169.254.0.0', 16],
+  ['172.16.0.0', 12],
+  ['192.0.0.0', 24],
+  ['192.0.2.0', 24],
+  ['192.88.99.0', 24],
+  ['192.168.0.0', 16],
+  ['198.18.0.0', 15],
+  ['198.51.100.0', 24],
+  ['203.0.113.0', 24],
+  ['224.0.0.0', 4],
+  ['240.0.0.0', 4],
+] as const) {
+  nonPublic.addSubnet(address, prefix, 'ipv4')
+}
 
-  // Basic private IPv4 detection for literal IP hosts.
-  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) {
-    const [a, b] = host.split('.').map((n) => Number(n))
-    if (a === 10) return true
-    if (a === 127) return true
-    if (a === 169 && b === 254) return true
-    if (a === 172 && b >= 16 && b <= 31) return true
-    if (a === 192 && b === 168) return true
-  }
+const globalUnicastV6 = new BlockList()
+globalUnicastV6.addSubnet('2000::', 3, 'ipv6')
+for (const [address, prefix] of [
+  ['2001::', 23],
+  ['2001:db8::', 32],
+  ['2002::', 16],
+  ['3fff::', 20],
+] as const) {
+  nonPublic.addSubnet(address, prefix, 'ipv6')
+}
 
+export function isPrivateOrLocalHost(hostname: string): boolean {
+  const host = hostname
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.$/, '')
+  if (!host || host === 'localhost' || host.endsWith('.localhost')) return true
+  const family = isIP(host)
+  if (family === 4) return nonPublic.check(host, 'ipv4')
+  if (family === 6) return !globalUnicastV6.check(host, 'ipv6') || nonPublic.check(host, 'ipv6')
   return false
 }
 
+function parsePositiveEnvInt(raw: string | undefined, fallback: number): number {
+  if (!raw || !/^\d+$/.test(raw.trim())) return fallback
+  const parsed = Number(raw.trim())
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback
+}
+
+function sanitizeErrorText(message: string): string {
+  return message.replace(/https?:\/\/\S+/gi, (match) => safeUrlForLogging(match))
+}
+
+function validateRemoteUrl(rawUrl: string | URL, allowPrivate: boolean): URL {
+  const parsed = new URL(rawUrl)
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(`Unsupported URL protocol: ${parsed.protocol}`)
+  }
+  if (!allowPrivate && isPrivateOrLocalHost(parsed.hostname)) {
+    throw new Error(`Blocked private/local URL host: ${parsed.hostname}`)
+  }
+  return parsed
+}
+
+/** Counts bytes from fetch's decoded body stream, independent of Content-Length and UTF-16 length. */
+export async function readBoundedResponseText(
+  response: Response,
+  maxBytes: number,
+): Promise<string> {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) {
+    throw new Error('Invalid response byte limit')
+  }
+  if (!response.body) return ''
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let bytes = 0
+  let text = ''
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) return text + decoder.decode()
+      bytes += value.byteLength
+      if (bytes > maxBytes) {
+        await reader.cancel().catch(() => undefined)
+        throw new Error(`Response exceeds ${maxBytes} bytes`)
+      }
+      text += decoder.decode(value, { stream: true })
+    }
+  } finally {
+    reader.releaseLock()
+  }
+}
+
+export interface FetchFromUrlOptions {
+  timeoutMs?: number
+  maxBytes?: number
+  allowPrivateUrls?: boolean
+}
+
 /**
- * Fetches content from an HTTP URL
- * @param url The URL to fetch content from
- * @returns The content as a string
+ * Fetches content from an HTTP URL using Node's built-in fetch.
  */
-export async function fetchFromUrl(url: string): Promise<string> {
+export async function fetchFromUrl(url: string, options?: FetchFromUrlOptions): Promise<string> {
   let timeout: NodeJS.Timeout | undefined
   const safeUrl = safeUrlForLogging(url)
   try {
-    const parsed = new URL(url)
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      throw new Error(`Unsupported URL protocol: ${parsed.protocol}`)
-    }
-    if (process.env.ALLOW_PRIVATE_URLS !== 'true' && isPrivateOrLocalHost(parsed.hostname)) {
-      throw new Error(`Blocked private/local URL host: ${parsed.hostname}`)
-    }
+    const allowPrivate = options?.allowPrivateUrls ?? process.env.ALLOW_PRIVATE_URLS === 'true'
+    let currentUrl = validateRemoteUrl(url, allowPrivate).href
 
-    const timeoutMs = Number(process.env.FETCH_TIMEOUT_MS || DEFAULT_FETCH_TIMEOUT_MS)
-    const maxBytes = Number(process.env.FETCH_MAX_BYTES || DEFAULT_MAX_BYTES)
-    const controller = new AbortController()
-    timeout = setTimeout(() => controller.abort(), timeoutMs)
+    const timeoutMs =
+      options?.timeoutMs ??
+      parsePositiveEnvInt(process.env.FETCH_TIMEOUT_MS, DEFAULT_FETCH_TIMEOUT_MS)
+    const maxBytes =
+      options?.maxBytes ?? parsePositiveEnvInt(process.env.FETCH_MAX_BYTES, DEFAULT_MAX_BYTES)
+    let activeRequest: AbortController
+    timeout = setTimeout(() => activeRequest.abort(), timeoutMs)
 
     console.error(`Fetching from URL: ${safeUrl}`)
-    const response = await fetch(url, { signal: controller.signal })
+    for (let hops = 0; ; hops++) {
+      activeRequest = new AbortController()
+      let response: Response | undefined
+      let bodyConsumed = false
+      try {
+        response = await globalThis.fetch(currentUrl, {
+          signal: activeRequest.signal,
+          redirect: 'manual',
+        })
+        if (REDIRECT_STATUS_CODES.has(response.status)) {
+          if (hops >= MAX_REDIRECT_HOPS) {
+            throw new Error(`Too many HTTP redirects (max ${MAX_REDIRECT_HOPS})`)
+          }
+          const location = response.headers.get('location')
+          if (!location) {
+            throw new Error(`Redirect response ${response.status} missing Location header`)
+          }
+          currentUrl = validateRemoteUrl(new URL(location, currentUrl), allowPrivate).href
+          continue
+        }
+        if (!response.ok) {
+          throw new Error(`HTTP error! status: ${response.status} - ${response.statusText}`)
+        }
 
-    if (!response.ok) {
-      throw new Error(`HTTP error! status: ${response.status} - ${response.statusText}`)
+        const content = await readBoundedResponseText(response, maxBytes)
+        bodyConsumed = true
+        console.error(`Successfully fetched document from ${safeUrl}`)
+        return content
+      } finally {
+        activeRequest.abort()
+        if (!bodyConsumed && response?.body) {
+          await response.body.cancel().catch(() => undefined)
+        }
+      }
     }
-
-    const content = await response.text()
-    if (content.length > maxBytes) {
-      throw new Error(`Response too large: ${content.length} bytes (max ${maxBytes})`)
-    }
-    console.error(`Successfully fetched ${content.length} bytes from ${safeUrl}`)
-    return content
   } catch (error) {
-    const errorName = error instanceof Error ? error.name : 'Error'
-    console.error(`Error fetching from URL ${safeUrl}: ${errorName}`)
-    throw new Error(`Remote fetch failed: ${errorName}`)
+    const reason =
+      error instanceof Error ? sanitizeErrorText(error.message || error.name) : String(error)
+    console.error(`Error fetching from URL ${safeUrl}: ${reason}`)
+    throw new Error(`Remote fetch failed: ${reason}`)
   } finally {
     if (timeout) clearTimeout(timeout)
   }
 }
 
-/**
- * Checks if a string is an HTTP or HTTPS URL
- * @param urlOrPath String to check
- * @returns True if the string is an HTTP(S) URL, false otherwise
- */
 export function isHttpUrl(urlOrPath: string): boolean {
   return urlOrPath.startsWith('http://') || urlOrPath.startsWith('https://')
 }
