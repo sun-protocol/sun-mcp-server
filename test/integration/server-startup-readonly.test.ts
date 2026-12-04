@@ -532,6 +532,21 @@ describe('server startup in read-only mode', () => {
     expect(runningServer.getInFlightRequestCount()).toBe(0)
     expect(handleRequest).toHaveBeenCalledTimes(67)
     expect(close).toHaveBeenCalledTimes(67)
+
+    serverConfig.mcpPath = '/healthz'
+    const sharedPathServer = await startServer()
+    try {
+      for (const method of ['GET', 'HEAD', 'POST']) {
+        const response = createResponse()
+        await requestHandler!({ method, url: '/healthz', headers: { host: '127.0.0.1' } }, response)
+        expect(response.writeHead).toHaveBeenCalledWith(
+          method === 'POST' ? 401 : 200,
+          expect.any(Object),
+        )
+      }
+    } finally {
+      await sharedPathServer.close()
+    }
   })
 
   it('enforces HTTP authentication startup gate and blocks unauthenticated wallet or API-credential exposure', async () => {
@@ -763,7 +778,17 @@ describe('server startup in read-only mode', () => {
     expect(prefixedRegistered).toContain('sunswap_createOrder')
     expect(prefixedRegistered).toContain('sunswap_get_token_price')
     expect(prefixedRegistered).not.toContain('sunswap_swap')
-    await prefixedOpenApiServer.close()
+    const createOrder = toolSpy.mock.calls.find(([name]) => name === 'sunswap_createOrder')!.at(-1)
+    const fetch = jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    try {
+      await expect(createOrder({})).resolves.toEqual({ content: [] })
+      expect(fetch).toHaveBeenCalledTimes(1)
+    } finally {
+      fetch.mockRestore()
+      await prefixedOpenApiServer.close()
+    }
 
     // 7. Unified builtinFilter blacklist filters custom sunswap_* tools when wallet is active
     toolSpy.mockClear()

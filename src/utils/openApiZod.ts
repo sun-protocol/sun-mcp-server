@@ -80,39 +80,29 @@ function compileComposition(schema: OpenAPIV3.SchemaObject): z.ZodTypeAny {
 
   if (siblings.type) {
     parts.push(openApiSchemaToZod(siblings as OpenAPIV3.SchemaObject))
-  } else if (hasObjectSiblings && !hasArraySiblings && !hasNumberSiblings && !hasStringSiblings) {
-    parts.push(openApiSchemaToZod({ ...siblings, type: 'object' } as OpenAPIV3.SchemaObject))
-  } else if (hasArraySiblings && !hasObjectSiblings && !hasNumberSiblings && !hasStringSiblings) {
-    parts.push(openApiSchemaToZod({ ...siblings, type: 'array' } as OpenAPIV3.SchemaObject))
-  } else if (hasObjectSiblings || hasArraySiblings || hasNumberSiblings || hasStringSiblings) {
-    const numValidator = hasNumberSiblings
-      ? openApiSchemaToZod({ ...siblings, type: 'number' } as OpenAPIV3.SchemaObject)
-      : undefined
-    const strValidator = hasStringSiblings
-      ? openApiSchemaToZod({ ...siblings, type: 'string' } as OpenAPIV3.SchemaObject)
-      : undefined
-    const arrValidator = hasArraySiblings
-      ? openApiSchemaToZod({ ...siblings, type: 'array' } as OpenAPIV3.SchemaObject)
-      : undefined
-    const objValidator = hasObjectSiblings
-      ? openApiSchemaToZod({ ...siblings, type: 'object' } as OpenAPIV3.SchemaObject)
-      : undefined
-
-    const base: z.ZodType = parts.length
-      ? (parts.reduce((left, right) => z.intersection(left, right)) as z.ZodType)
-      : z.any()
-    return base.refine(
-      (val: unknown) => {
-        if (typeof val === 'number' && numValidator) return numValidator.safeParse(val).success
-        if (typeof val === 'string' && strValidator) return strValidator.safeParse(val).success
-        if (Array.isArray(val) && arrValidator) return arrValidator.safeParse(val).success
-        if (val !== null && typeof val === 'object' && !Array.isArray(val) && objValidator) {
-          return objValidator.safeParse(val).success
-        }
-        return true
-      },
-      { message: 'failed sibling schema constraints' },
-    )
+  } else {
+    // A keyword such as "required" constrains objects and accepts every other JSON type.
+    // Express both branches in Zod so the published JSON Schema matches validation.
+    const applicable = {
+      object: hasObjectSiblings,
+      array: hasArraySiblings,
+      number: hasNumberSiblings,
+      string: hasStringSiblings,
+    }
+    for (const [type, present] of Object.entries(applicable)) {
+      if (!present) continue
+      const matching = openApiSchemaToZod({ ...siblings, type } as OpenAPIV3.SchemaObject)
+      const otherTypes = z
+        .any()
+        .refine((value) => {
+          if (type === 'array') return !Array.isArray(value)
+          if (type === 'object')
+            return value === null || Array.isArray(value) || typeof value !== 'object'
+          return typeof value !== type
+        })
+        .meta({ not: { type } })
+      parts.push(z.union([matching, otherTypes]))
+    }
   }
 
   return parts.length ? parts.reduce((left, right) => z.intersection(left, right)) : z.any()

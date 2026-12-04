@@ -170,7 +170,7 @@ async function main(): Promise<void> {
         token1: TOKEN_1,
         fee: 500,
         amount0Desired: '10000000',
-        slippage: 0.005,
+        slippage: 0.5,
         sqrtPriceX96: SunKit.priceToSqrtPriceX96(1).toString(),
         createPoolIfNeeded: true,
       })
@@ -185,7 +185,7 @@ async function main(): Promise<void> {
         token1: TOKEN_1,
         fee: 500,
         amount0Desired: '5000000',
-        slippage: 0.005,
+        slippage: 0.5,
       })
       break
     }
@@ -198,7 +198,7 @@ async function main(): Promise<void> {
         token0: TOKEN_0,
         token1: TOKEN_1,
         fee: 500,
-        slippage: 0.005,
+        slippage: 0.5,
       })
       break
     }

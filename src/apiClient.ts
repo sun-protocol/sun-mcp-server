@@ -7,7 +7,7 @@ import { openApiSchemaToZod } from './utils/openApiZod'
 
 interface OutboundRequestState {
   headers: Record<string, string>
-  queryParams: Record<string, unknown>
+  queryParams: URLSearchParams
 }
 
 function applySecurity(
@@ -22,7 +22,7 @@ function applySecurity(
 
   for (const requirement of securityRequirements) {
     const headers = { ...requestState.headers }
-    const queryParams = { ...requestState.queryParams }
+    const queryParams = new URLSearchParams(requestState.queryParams)
     const schemeNames = Object.keys(requirement)
     let allSchemesSatisfied = true
 
@@ -54,7 +54,7 @@ function applySecurity(
           if (scheme.in === 'header') {
             headers[scheme.name] = credential
           } else if (scheme.in === 'query') {
-            queryParams[scheme.name] = credential
+            queryParams.set(scheme.name, credential)
           } else if (scheme.in === 'cookie') {
             const cookieValue = `${scheme.name}=${credential}`
             headers['Cookie'] = headers['Cookie']
@@ -98,6 +98,37 @@ function applySecurity(
   }
 
   return false
+}
+
+function appendQueryParameter(
+  query: URLSearchParams,
+  { name, style = 'form', explode = style === 'form' }: OpenAPIV3.ParameterObject,
+  value: unknown,
+): void {
+  if (value === undefined || value === null) return
+  if (typeof value !== 'object') {
+    query.append(name, String(value))
+    return
+  }
+
+  const entries = Object.entries(value)
+  if (entries.some(([, item]) => item !== null && typeof item === 'object')) {
+    throw new Error('Nested query values have no defined OpenAPI serialization')
+  }
+  const separator = style === 'spaceDelimited' ? ' ' : style === 'pipeDelimited' ? '|' : ','
+  if (Array.isArray(value)) {
+    if (explode) {
+      for (const item of value) query.append(name, String(item))
+    } else {
+      query.append(name, value.join(separator))
+    }
+  } else if (style === 'deepObject' || explode) {
+    for (const [key, item] of entries) {
+      query.append(style === 'deepObject' ? `${name}[${key}]` : key, String(item))
+    }
+  } else {
+    query.append(name, entries.flat().join(separator))
+  }
 }
 
 function parseResponseData(rawText: string, contentType: string | null): unknown {
@@ -188,7 +219,7 @@ export async function executeApiCall(
   const normalizedInput = { ...mcpInput }
   const expectedBasePath = expectedServerUrl.pathname.replace(/\/+$/, '')
   let substitutedPath = pathTemplate
-  const queryParams: Record<string, unknown> = {}
+  const queryParams = new URLSearchParams()
   const headers: Record<string, string> = {}
   let body: unknown = undefined
 
@@ -231,7 +262,15 @@ export async function executeApiCall(
           break
         }
         case 'query':
-          queryParams[paramName] = paramValue
+          try {
+            appendQueryParameter(queryParams, paramDef, paramValue)
+          } catch {
+            return {
+              success: false,
+              statusCode: 400,
+              error: `Unsupported nested query parameter: ${paramName}`,
+            }
+          }
           break
         case 'header': {
           const headerValue = String(paramValue)
@@ -358,15 +397,8 @@ export async function executeApiCall(
   }
 
   const requestUrl = new URL(finalUrl.toString())
-  for (const [key, val] of Object.entries(requestState.queryParams)) {
-    if (val === undefined || val === null) continue
-    if (Array.isArray(val)) {
-      for (const item of val) {
-        requestUrl.searchParams.append(key, String(item))
-      }
-    } else {
-      requestUrl.searchParams.append(key, String(val))
-    }
+  for (const [key, value] of requestState.queryParams) {
+    requestUrl.searchParams.append(key, value)
   }
 
   if (requestUrl.username || requestUrl.password) {
@@ -387,7 +419,9 @@ export async function executeApiCall(
     method: method.toUpperCase(),
     origin: safeUrlForLogging(finalUrl.origin),
     pathTemplate,
-    queryParameterNames: Object.keys(requestState.queryParams),
+    queryParameterNames: parameters
+      .filter((param) => param.in === 'query' && normalizedInput[param.name] !== undefined)
+      .map((param) => param.name),
     headerNames: Object.keys(requestState.headers),
     hasBody: body !== undefined,
   })

@@ -5,6 +5,7 @@ import {
   optionalUnsignedIntParam,
   optionalV4SlippageParam,
   v4NetworkParam,
+  v4SlippagePercent,
   WRITE_ANNOTATIONS,
   type SunswapToolsDeps,
 } from './shared'
@@ -75,7 +76,11 @@ export function createV4Tools({ kit }: SunswapToolsDeps) {
           throw new Error('tickLower must be strictly less than tickUpper.')
         }
         const recipient = await resolveAndValidateOptionalRecipient(kit.wallet, input.recipient)
-        return kit.mintPositionV4({ ...input, recipient })
+        return kit.mintPositionV4({
+          ...input,
+          recipient,
+          slippage: v4SlippagePercent(input.slippage),
+        })
       },
     }),
 
@@ -106,7 +111,8 @@ export function createV4Tools({ kit }: SunswapToolsDeps) {
       },
       annotations: WRITE_ANNOTATIONS('SUNSwap V4 Increase Liquidity'),
       errorPrefix: 'Error increasing V4 liquidity',
-      execute: async (input) => kit.increaseLiquidityV4(input),
+      execute: async (input) =>
+        kit.increaseLiquidityV4({ ...input, slippage: v4SlippagePercent(input.slippage) }),
     }),
 
     defineSunswapTool({
@@ -131,7 +137,8 @@ export function createV4Tools({ kit }: SunswapToolsDeps) {
       },
       annotations: WRITE_ANNOTATIONS('SUNSwap V4 Decrease Liquidity'),
       errorPrefix: 'Error decreasing V4 liquidity',
-      execute: async (input) => kit.decreaseLiquidityV4(input),
+      execute: async (input) =>
+        kit.decreaseLiquidityV4({ ...input, slippage: v4SlippagePercent(input.slippage) }),
     }),
 
     defineSunswapTool({

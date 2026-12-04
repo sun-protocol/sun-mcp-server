@@ -310,7 +310,10 @@ function compileToolRegistry(
           const result = await executeApiCall(apiCallDetails, toolParams)
           if (result.success) {
             return {
-              content: [{ type: 'text', text: JSON.stringify(result.data) }],
+              content:
+                result.data === undefined
+                  ? []
+                  : [{ type: 'text', text: JSON.stringify(result.data) }],
             }
           }
           return toToolErrorResult(formatOpenApiErrorMessage(result))
@@ -519,8 +522,10 @@ export async function startServer(customConfig?: AppConfig): Promise<RunningServ
           return
         }
 
-        if (requestUrl.pathname === HEALTHCHECK_PATH && !compatibleMcpPaths.has(HEALTHCHECK_PATH)) {
-          if (req.method !== 'GET' && req.method !== 'HEAD') {
+        const isMcpPath = compatibleMcpPaths.has(requestUrl.pathname)
+        const isHealthMethod = req.method === 'GET' || req.method === 'HEAD'
+        if (requestUrl.pathname === HEALTHCHECK_PATH && (isHealthMethod || !isMcpPath)) {
+          if (!isHealthMethod) {
             res.setHeader('Allow', 'GET, HEAD')
             res.writeHead(405, { 'Content-Type': 'application/json' })
             res.end(JSON.stringify({ error: 'Method not allowed' }))
@@ -534,7 +539,7 @@ export async function startServer(customConfig?: AppConfig): Promise<RunningServ
           return
         }
 
-        if (!compatibleMcpPaths.has(requestUrl.pathname)) {
+        if (!isMcpPath) {
           res.writeHead(404, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify({ error: 'Not found' }))
           return

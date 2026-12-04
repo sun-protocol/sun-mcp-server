@@ -77,6 +77,30 @@ describe('openApiSchemaToZod', () => {
 })
 
 describe.each(['oneOf', 'anyOf', 'allOf'])('%s sibling constraints', (keyword) => {
+  it.each([
+    [{ required: ['id'] }, { type: 'object' }, {}, { id: 'ok' }],
+    [{ minItems: 1 }, { type: 'array', items: { type: 'number' } }, [], [1]],
+  ] as const)(
+    'preserves other value types with sibling constraints %j',
+    (siblings, branch, bad, good) => {
+      const schema = openApiSchemaToZod({
+        [keyword]: [{ anyOf: [{ type: 'string' }, branch] }],
+        ...siblings,
+      } as Parameters<typeof openApiSchemaToZod>[0])
+      const published = z.toJSONSchema(schema, { target: 'draft-7', io: 'input' })
+      const Ajv = require('ajv')
+      const validate = new Ajv({ strict: false }).compile(published)
+      for (const [value, expected] of [
+        ['ok', true],
+        [good, true],
+        [bad, false],
+      ] as const) {
+        expect(schema.safeParse(value).success).toBe(expected)
+        expect(validate(value)).toBe(expected)
+      }
+    },
+  )
+
   it('intersects object constraints including required names defined only in a branch', () => {
     const schema = openApiSchemaToZod({
       [keyword]: [{ type: 'object', properties: { id: { type: 'string' } } }],

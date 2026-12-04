@@ -30,6 +30,7 @@ jest.mock('@sun-protocol/permit2-sdk', () => ({
   },
 }))
 
+import { optionalSlippageParam, optionalV4SlippageParam } from '../../src/tools/sunswap/shared'
 import { SunKit } from '@sun-protocol/sun-kit'
 import { TronWeb, utils } from 'tronweb'
 import { registerSunswapTools, type SunswapToolsDeps } from '../../src/tools/sunswap'
@@ -903,6 +904,33 @@ describe('sunswap tool handlers', () => {
   // =========================================================================
   // V4 tools
   // =========================================================================
+
+  it('accepts zero swap slippage while keeping one outside the swap range', () => {
+    const schema = optionalSlippageParam('swap')
+    expect(schema.safeParse(0).success).toBe(true)
+    expect(schema.safeParse(1).success).toBe(false)
+  })
+
+  it.each([
+    ['sunswap_v4_mint_position', 'mintPositionV4'],
+    ['sunswap_v4_increase_liquidity', 'increaseLiquidityV4'],
+    ['sunswap_v4_decrease_liquidity', 'decreaseLiquidityV4'],
+  ] as const)('passes V4 percentage points to the SDK for %s', async (name, method) => {
+    const schema = optionalV4SlippageParam()
+    for (const [value, percent] of [
+      [undefined, 5],
+      [0.05, 5],
+      [0.005, 0.5],
+      [1, 1],
+      [5, 5],
+      [0, 0],
+    ]) {
+      const slippage = schema.parse(value)
+      await handlers[name]({ token0: 'A', token1: 'B', slippage })
+      expect(kit[method]).toHaveBeenLastCalledWith(expect.objectContaining({ slippage: percent }))
+    }
+    for (const value of [-1, 100]) expect(schema.safeParse(value).success).toBe(false)
+  })
 
   describe('sunswap_v4_mint_position', () => {
     const params = {

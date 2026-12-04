@@ -31,7 +31,10 @@ describe('Docker healthcheck contract', () => {
 
   it('resolves port priority from MCP_SERVER_PORT > CONFIG_FILE/config.json > 8080', () => {
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sun-mcp-hc-test-'))
-    fs.writeFileSync(path.join(tempDir, 'config.json'), JSON.stringify({ port: 18123 }))
+    fs.writeFileSync(
+      path.join(tempDir, 'config.json'),
+      JSON.stringify({ spec: 'secondary.json', port: 18123 }),
+    )
 
     try {
       expect(resolveHealthcheckTarget({ env: {}, cwd: tempDir })).toEqual({
@@ -45,6 +48,32 @@ describe('Docker healthcheck contract', () => {
           path: HEALTHCHECK_PATH,
         },
       )
+
+      fs.writeFileSync(
+        path.join(tempDir, 'openapi-mcp.json'),
+        JSON.stringify({ spec: 'primary.json' }),
+      )
+      expect(resolveHealthcheckTarget({ env: {}, cwd: tempDir }).port).toBe(8080)
+      const readFile = fs.readFileSync
+      const cmdline = [
+        process.execPath,
+        path.resolve(__dirname, '../../dist/cli.js'),
+        '--port',
+        '9090',
+        '',
+      ].join('\0')
+      const pid1 = jest
+        .spyOn(fs, 'readFileSync')
+        .mockImplementation((file, options) =>
+          file === '/proc/1/cmdline' ? cmdline : readFile(file, options),
+        )
+      try {
+        expect(
+          resolveHealthcheckTarget({ env: { MCP_SERVER_PORT: '8080' }, cwd: tempDir }).port,
+        ).toBe(9090)
+      } finally {
+        pid1.mockRestore()
+      }
 
       const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sun-mcp-hc-empty-'))
       try {

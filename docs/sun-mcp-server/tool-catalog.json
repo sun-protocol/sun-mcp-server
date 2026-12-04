@@ -1419,7 +1419,7 @@
         {
           "name": "slippage",
           "required": false,
-          "description": "Slippage tolerance (e.g. 0.005 for 0.5%). Defaults to 0.05 (5%)."
+          "description": "Slippage as a fraction below 1 (0.005 = 0.5%, 0.05 = 5%). Values from 1 to below 100 are percentage points (1 = 1%, 5 = 5%). Defaults to 5%."
         },
         {
           "name": "recipient",
@@ -1492,7 +1492,7 @@
         {
           "name": "slippage",
           "required": false,
-          "description": "Slippage tolerance (e.g. 0.005 for 0.5%). Defaults to 0.05 (5%)."
+          "description": "Slippage as a fraction below 1 (0.005 = 0.5%, 0.05 = 5%). Values from 1 to below 100 are percentage points (1 = 1%, 5 = 5%). Defaults to 5%."
         },
         {
           "name": "deadline",
@@ -1555,7 +1555,7 @@
         {
           "name": "slippage",
           "required": false,
-          "description": "Slippage tolerance (e.g. 0.005 for 0.5%). Defaults to 0.05 (5%)."
+          "description": "Slippage as a fraction below 1 (0.005 = 0.5%, 0.05 = 5%). Values from 1 to below 100 are percentage points (1 = 1%, 5 = 5%). Defaults to 5%."
         },
         {
           "name": "deadline",

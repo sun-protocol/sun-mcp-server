@@ -487,7 +487,7 @@ Mint a new SUNSWAP V4 concentrated liquidity position. Uses Permit2 for token au
 | `tickUpper` | 否 | Upper tick. If omitted, auto-set to currentTick + 100*tickSpacing. |
 | `amount0Desired` | 否 | Desired amount of token0 (raw units). Auto-computed if only amount1 given. |
 | `amount1Desired` | 否 | Desired amount of token1 (raw units). Auto-computed if only amount0 given. |
-| `slippage` | 否 | Slippage tolerance (e.g. 0.005 for 0.5%). Defaults to 0.05 (5%). |
+| `slippage` | 否 | Slippage as a fraction below 1 (0.005 = 0.5%, 0.05 = 5%). Values from 1 to below 100 are percentage points (1 = 1%, 5 = 5%). Defaults to 5%. |
 | `recipient` | 否 | Recipient of the position NFT. Defaults to active wallet. |
 | `deadline` | 否 | Unix timestamp deadline. Defaults to now + 30 minutes. |
 | `sqrtPriceX96` | 否 | Initial sqrtPriceX96 for pool creation. Required if pool doesn't exist. |
@@ -508,7 +508,7 @@ Increase liquidity of an existing SUNSWAP V4 position. Uses Permit2 for token au
 | `fee` | 否 | Pool fee tier for lookup. Defaults to 500. |
 | `amount0Desired` | 否 | Desired additional amount of token0 (raw units). |
 | `amount1Desired` | 否 | Desired additional amount of token1 (raw units). |
-| `slippage` | 否 | Slippage tolerance (e.g. 0.005 for 0.5%). Defaults to 0.05 (5%). |
+| `slippage` | 否 | Slippage as a fraction below 1 (0.005 = 0.5%, 0.05 = 5%). Values from 1 to below 100 are percentage points (1 = 1%, 5 = 5%). Defaults to 5%. |
 | `deadline` | 否 | Unix timestamp deadline. Defaults to now + 30 minutes. |
 
 ### sunswap_v4_decrease_liquidity
@@ -527,7 +527,7 @@ Decrease liquidity of an existing SUNSWAP V4 position. Withdrawn tokens are sent
 | `fee` | 否 | Pool fee tier for lookup. Defaults to 500. |
 | `amount0Min` | 否 | Minimum token0 to receive. Defaults to 0 with slippage applied. |
 | `amount1Min` | 否 | Minimum token1 to receive. Defaults to 0 with slippage applied. |
-| `slippage` | 否 | Slippage tolerance (e.g. 0.005 for 0.5%). Defaults to 0.05 (5%). |
+| `slippage` | 否 | Slippage as a fraction below 1 (0.005 = 0.5%, 0.05 = 5%). Values from 1 to below 100 are percentage points (1 = 1%, 5 = 5%). Defaults to 5%. |
 | `deadline` | 否 | Unix timestamp deadline. Defaults to now + 30 minutes. |
 
 ### sunswap_v4_collect

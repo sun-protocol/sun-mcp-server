@@ -26,6 +26,38 @@ describe('API Client Integration Tests (SUN.IO)', () => {
     fetchSpy.mockRestore()
   })
 
+  it.each([
+    [
+      'deepObject',
+      true,
+      [
+        ['filter[status]', 'open'],
+        ['filter[count]', '2'],
+      ],
+    ],
+    [
+      'form',
+      true,
+      [
+        ['status', 'open'],
+        ['count', '2'],
+      ],
+    ],
+    ['form', false, [['filter', 'status,open,count,2']]],
+  ] as const)(
+    'serializes %s object parameters with explode=%s',
+    async (style, explode, expected) => {
+      fetchSpy.mockResolvedValueOnce(jsonResponse(200, {}))
+      const details = createTestApiCallDetails({
+        pathTemplate: '/items',
+        parameters: [{ in: 'query', name: 'filter', style, explode, schema: { type: 'object' } }],
+      })
+      const result = await executeApiCall(details, { filter: { status: 'open', count: 2 } })
+      expect(result.success).toBe(true)
+      expect([...new URL(fetchSpy.mock.calls[0][0]).searchParams]).toEqual(expected)
+    },
+  )
+
   it('handles successful GET price requests', async () => {
     fetchSpy.mockResolvedValueOnce(jsonResponse(200, testConfig.mockResponses.getPrice))
 

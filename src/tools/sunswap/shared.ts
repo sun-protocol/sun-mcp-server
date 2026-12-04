@@ -67,10 +67,21 @@ export const optionalUnsignedIntParam = (description: string) =>
     .describe(description)
 
 export const optionalSlippageParam = (description: string) =>
-  z.number().gt(0).lt(1).optional().describe(description)
+  z.number().min(0).lt(1).optional().describe(description)
 
 export const optionalV4SlippageParam = () =>
-  optionalSlippageParam('Slippage tolerance (e.g. 0.005 for 0.5%). Defaults to 0.05 (5%).')
+  z
+    .number()
+    .min(0)
+    .lt(100)
+    .optional()
+    .describe(
+      'Slippage as a fraction below 1 (0.005 = 0.5%, 0.05 = 5%). Values from 1 to below 100 are percentage points (1 = 1%, 5 = 5%). Defaults to 5%.',
+    )
+
+export function v4SlippagePercent(slippage = 0.05): number {
+  return slippage < 1 ? slippage * 100 : slippage
+}
 
 export function serializeContractResult(result: unknown): string {
   return JSON.stringify(
