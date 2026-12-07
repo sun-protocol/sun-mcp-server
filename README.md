@@ -178,7 +178,7 @@ and `config.json` in the working directory, in that order, before falling back t
 uses `stdio`; the Docker image explicitly overrides it with `MCP_TRANSPORT=streamable-http`.
 When the configured MCP path is `/` or `/mcp`, both URLs are accepted.
 
-The CLI uses the environment supplied by its launcher. To use a trusted environment file, start Node with `--env-file=/absolute/path/to/.env`. For wallet-enabled or credential-backed HTTP, select a project configuration explicitly with `--config` or `CONFIG_FILE`. When using automatic project discovery with host API credentials, set `--targetUrl` or `TARGET_API_BASE_URL` in the launcher.
+The CLI uses the environment supplied by its launcher. To use a trusted environment file, start Node with `--env-file=/absolute/path/to/.env`. For HTTP with a project configuration, select the trusted file explicitly with `--config` or `CONFIG_FILE`. Automatically discovered project configurations use stdio and may load local OpenAPI files only within the project directory. When using automatic project discovery with host API credentials, set `--targetUrl` or `TARGET_API_BASE_URL` in the launcher.
 
 > For external access (e.g. from other machines or containers), bind to `0.0.0.0` instead of `127.0.0.1` and always configure `MCP_AUTH_TOKEN`.
 

@@ -16,7 +16,7 @@
 5. 当前工作目录下的 `config.json`
 6. 包内置 `config.json` 兜底配置
 
-OpenAPI 规范和 overlay 的相对路径以最终选中的配置文件所在目录为基准解析。
+OpenAPI 规范和 overlay 的相对路径以最终选中的配置文件所在目录为基准解析。自动发现项目配置时，本地规范、文件引用和 overlay 的实际路径都必须位于该目录内。使用项目配置启动 HTTP 时，请通过 `--config` 或 `CONFIG_FILE` 显式选择受信配置。
 
 在单个规范的配置中，`"whitelist": []` 禁用该规范的全部操作，省略该字段则继承全局过滤规则。`targetUrl` 为 `null` 时沿用上一级目标地址，未指定时采用 OpenAPI 声明的服务器。
 

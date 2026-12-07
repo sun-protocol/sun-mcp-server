@@ -381,6 +381,10 @@ describe('packaged CLI', () => {
       expect(process.env.SUN_MCP_DOTENV_FIXTURE).toBeUndefined()
       const options = { cwd, argv: [], env: {}, logSummary: false }
       expect(() => loadConfig(options)).toThrow(/--config/)
+      expect(() => loadConfig({ ...options, env: { MCP_READ_ONLY: 'true' } })).toThrow(/--config/)
+      expect(loadConfig({ ...options, env: { CONFIG_FILE: file } }).transport).toBe(
+        'streamable-http',
+      )
       fs.writeFileSync(
         file,
         JSON.stringify({ spec: 'fixture.json', targetUrl: 'https://file.example' }),

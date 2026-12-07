@@ -2,6 +2,7 @@ import SwaggerParser from '@apidevtools/swagger-parser'
 import { OverlayApplier } from './overlay-applier'
 import fs from 'fs/promises'
 import path from 'path'
+import { fileURLToPath } from 'node:url'
 import YAML from 'js-yaml'
 import { config } from './config'
 import { isHttpUrl, fetchFromUrl, type FetchFromUrlOptions } from './utils/httpClient'
@@ -125,7 +126,20 @@ function createSafeRemoteHttpResolver(
   }
 }
 
-async function loadSpec(filePath: string, fetchOptions: FetchFromUrlOptions): Promise<any> {
+async function resolveProjectFile(filePath: string, projectRoot: string): Promise<string> {
+  const realPath = await fs.realpath(filePath)
+  const relative = path.relative(projectRoot, realPath)
+  if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+    throw new Error('Local OpenAPI files must stay within the project directory.')
+  }
+  return realPath
+}
+
+async function loadSpec(
+  filePath: string,
+  fetchOptions: FetchFromUrlOptions,
+  projectRoot?: string,
+): Promise<any> {
   const safeFilePath = resourceForLogging(filePath)
   console.error(`Loading OpenAPI spec from: ${safeFilePath}`)
   try {
@@ -147,6 +161,17 @@ async function loadSpec(filePath: string, fetchOptions: FetchFromUrlOptions): Pr
     } else {
       api = await SwaggerParser.dereference(filePath, {
         resolve: {
+          // The parser uses this reader for both the root document and nested local references.
+          file: projectRoot
+            ? {
+                async read(file) {
+                  const localPath = /^file:/i.test(file.url)
+                    ? fileURLToPath(file.url)
+                    : decodeURIComponent(file.url)
+                  return fs.readFile(await resolveProjectFile(localPath, projectRoot))
+                },
+              }
+            : undefined,
           http: remoteHttpResolver,
         },
       })
@@ -195,13 +220,20 @@ function validateOverlay(overlay: any): boolean {
   return true
 }
 
-async function loadOverlay(filePath: string, fetchOptions: FetchFromUrlOptions): Promise<any> {
+async function loadOverlay(
+  filePath: string,
+  fetchOptions: FetchFromUrlOptions,
+  projectRoot?: string,
+): Promise<any> {
   const safeFilePath = resourceForLogging(filePath)
   console.error(`Loading overlay file: ${safeFilePath}`)
   try {
     const content = isHttpUrl(filePath)
       ? await fetchFromUrl(filePath, fetchOptions)
-      : await fs.readFile(filePath, 'utf-8')
+      : await fs.readFile(
+          projectRoot ? await resolveProjectFile(filePath, projectRoot) : filePath,
+          'utf-8',
+        )
     const overlay = parseDocumentContent(content, filePath)
     validateOverlay(overlay)
     return overlay
@@ -227,13 +259,13 @@ export async function getProcessedOpenApi(specConfig?: SpecConfig): Promise<any>
     maxBytes: selectedSpec.fetchMaxBytes,
     allowPrivateUrls: selectedSpec.allowPrivateUrls,
   }
-  let baseApi = await loadSpec(selectedSpec.specPath, fetchOptions)
+  let baseApi = await loadSpec(selectedSpec.specPath, fetchOptions, selectedSpec.projectRoot)
 
   if (selectedSpec.overlayPaths.length > 0) {
     console.error(`Applying overlays...`)
     const overlayApplier = new OverlayApplier()
     for (const overlayPath of selectedSpec.overlayPaths) {
-      const overlayJson = await loadOverlay(overlayPath, fetchOptions)
+      const overlayJson = await loadOverlay(overlayPath, fetchOptions, selectedSpec.projectRoot)
       try {
         baseApi = overlayApplier.apply(baseApi, overlayJson)
         console.error(`Applied overlay: ${resourceForLogging(overlayPath)}`)

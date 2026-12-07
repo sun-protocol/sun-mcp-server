@@ -24,6 +24,7 @@ export interface ToolFilterConfig {
 export interface SpecConfig {
   name?: string
   specPath: string
+  projectRoot?: string
   overlayPaths: string[]
   targetApiBaseUrl?: string
   requestTimeoutMs: number
@@ -536,6 +537,10 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
   }
 
   const discoveredProject = Boolean(loadedConfigPath && !selectedFile && !isBundledConfig)
+  if (discoveredProject && transport === 'streamable-http') {
+    throw new Error('Select a trusted project config with --config or CONFIG_FILE to enable HTTP.')
+  }
+  const projectRoot = discoveredProject ? fs.realpathSync(configBaseDirectory) : undefined
   if (
     discoveredProject &&
     !explicitCliOrEnvTargetUrl &&
@@ -612,6 +617,7 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
         return {
           name: typeof specEntry.name === 'string' ? specEntry.name.trim() : undefined,
           specPath: resolveSpecPath(specEntry.spec.trim(), configBaseDirectory),
+          projectRoot,
           overlayPaths: resolvePathList(selectedOverlays.value, selectedOverlays.baseDirectory),
           targetApiBaseUrl: resolvedTargetApiBaseUrl,
           requestTimeoutMs: resolvedTimeoutMs,
@@ -631,6 +637,7 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
     : [
         {
           specPath: resolveSpecPath(specPath, specPathBaseDirectory),
+          projectRoot,
           overlayPaths: resolvePathList(overlays, overlaysBaseDirectory),
           targetApiBaseUrl: targetUrl,
           requestTimeoutMs,
@@ -648,22 +655,6 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
     throw new Error(
       "No valid spec entries found. Provide 'spec' or at least one valid item in 'specs'.",
     )
-  }
-
-  if (
-    discoveredProject &&
-    transport === 'streamable-http' &&
-    (!mcpReadOnly ||
-      hasOutboundApiCredentials({
-        apiKey,
-        securityCredentials,
-        customHeaders,
-        specConfigs: resolvedSpecConfigs,
-        rpcUrl: envValues.tronRpcUrl,
-        tronGridApiKey: envValues.tronGridApiKey,
-      }))
-  ) {
-    throw new Error('Select a trusted --config to enable wallet or credential-backed HTTP access.')
   }
 
   for (const spec of resolvedSpecConfigs) {

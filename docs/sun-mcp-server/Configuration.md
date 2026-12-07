@@ -17,7 +17,7 @@ Default sample configuration in `config.json`:
 6. The bundled `config.json` fallback
 
 Relative OpenAPI specification and overlay paths are resolved from the directory containing
-the selected configuration file.
+the selected configuration file. With an automatically discovered project configuration, local specs, external file references and overlays must resolve inside that directory. For HTTP, select the trusted project configuration with `--config` or `CONFIG_FILE`.
 
 In a spec entry, `"whitelist": []` disables all operations from that spec. Omit the field to inherit the global filter. A `null` target URL uses the inherited target or the OpenAPI server URL.
 
