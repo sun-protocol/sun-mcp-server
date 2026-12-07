@@ -111,15 +111,13 @@ function assertOnlyHttpRefsInRemoteDocument(document: unknown, baseRemoteUrl: st
 }
 
 function createSafeRemoteHttpResolver(
-  fetchOptions?: FetchFromUrlOptions,
+  fetchOptions: FetchFromUrlOptions,
 ): SwaggerParser.HTTPResolverOptions {
   return {
     order: 1,
     canRead: (file: SwaggerParser.FileInfo) => isHttpUrl(file.url),
     read: async (file: SwaggerParser.FileInfo) => {
-      const content = fetchOptions
-        ? await fetchFromUrl(file.url, fetchOptions)
-        : await fetchFromUrl(file.url)
+      const content = await fetchFromUrl(file.url, fetchOptions)
       const parsed = parseDocumentContent(content, file.url)
       assertOnlyHttpRefsInRemoteDocument(parsed, file.url)
       return Buffer.from(content, 'utf8')
@@ -127,7 +125,7 @@ function createSafeRemoteHttpResolver(
   }
 }
 
-async function loadSpec(filePath: string, fetchOptions?: FetchFromUrlOptions): Promise<any> {
+async function loadSpec(filePath: string, fetchOptions: FetchFromUrlOptions): Promise<any> {
   const safeFilePath = resourceForLogging(filePath)
   console.error(`Loading OpenAPI spec from: ${safeFilePath}`)
   try {
@@ -136,9 +134,7 @@ async function loadSpec(filePath: string, fetchOptions?: FetchFromUrlOptions): P
 
     if (isHttpUrl(filePath)) {
       console.error(`Detected HTTP URL for spec: ${safeFilePath}`)
-      const content = fetchOptions
-        ? await fetchFromUrl(filePath, fetchOptions)
-        : await fetchFromUrl(filePath)
+      const content = await fetchFromUrl(filePath, fetchOptions)
       api = parseDocumentContent(content, filePath)
       assertOnlyHttpRefsInRemoteDocument(api, filePath)
 
@@ -199,14 +195,12 @@ function validateOverlay(overlay: any): boolean {
   return true
 }
 
-async function loadOverlay(filePath: string, fetchOptions?: FetchFromUrlOptions): Promise<any> {
+async function loadOverlay(filePath: string, fetchOptions: FetchFromUrlOptions): Promise<any> {
   const safeFilePath = resourceForLogging(filePath)
   console.error(`Loading overlay file: ${safeFilePath}`)
   try {
     const content = isHttpUrl(filePath)
-      ? fetchOptions
-        ? await fetchFromUrl(filePath, fetchOptions)
-        : await fetchFromUrl(filePath)
+      ? await fetchFromUrl(filePath, fetchOptions)
       : await fs.readFile(filePath, 'utf-8')
     const overlay = parseDocumentContent(content, filePath)
     validateOverlay(overlay)
@@ -228,17 +222,11 @@ export async function getProcessedOpenApi(specConfig?: SpecConfig): Promise<any>
       disableXMcp: config.disableXMcp ?? false,
       filter: config.filter || { whitelist: null, blacklist: [] },
     }
-  const hasCustomFetchOptions =
-    selectedSpec.fetchTimeoutMs !== undefined ||
-    selectedSpec.fetchMaxBytes !== undefined ||
-    selectedSpec.allowPrivateUrls !== undefined
-  const fetchOptions: FetchFromUrlOptions | undefined = hasCustomFetchOptions
-    ? {
-        timeoutMs: selectedSpec.fetchTimeoutMs,
-        maxBytes: selectedSpec.fetchMaxBytes,
-        allowPrivateUrls: selectedSpec.allowPrivateUrls,
-      }
-    : undefined
+  const fetchOptions: FetchFromUrlOptions = {
+    timeoutMs: selectedSpec.fetchTimeoutMs,
+    maxBytes: selectedSpec.fetchMaxBytes,
+    allowPrivateUrls: selectedSpec.allowPrivateUrls,
+  }
   let baseApi = await loadSpec(selectedSpec.specPath, fetchOptions)
 
   if (selectedSpec.overlayPaths.length > 0) {

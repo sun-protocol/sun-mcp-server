@@ -380,21 +380,15 @@ function instantiateMcpServer(
   const server = new McpServer(serverInfo, { maxToolInputElements: MAX_TOOL_INPUT_ELEMENTS })
 
   for (const tool of registry.tools) {
-    if (tool.description && tool.protocolAnnotations) {
-      ;(server.tool as any)(
-        tool.name,
-        tool.description,
-        tool.inputSchema,
-        tool.protocolAnnotations,
-        tool.handler,
-      )
-    } else if (tool.description) {
-      ;(server.tool as any)(tool.name, tool.description, tool.inputSchema, tool.handler)
-    } else if (tool.protocolAnnotations) {
-      ;(server.tool as any)(tool.name, tool.inputSchema, tool.protocolAnnotations, tool.handler)
-    } else {
-      ;(server.tool as any)(tool.name, tool.inputSchema, tool.handler)
-    }
+    server.registerTool(
+      tool.name,
+      {
+        description: tool.description,
+        inputSchema: tool.inputSchema,
+        annotations: tool.protocolAnnotations,
+      },
+      tool.handler,
+    )
   }
 
   return server

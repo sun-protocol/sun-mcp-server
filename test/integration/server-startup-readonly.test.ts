@@ -30,7 +30,7 @@ describe('server startup in read-only mode', () => {
 
     jest.doMock('@modelcontextprotocol/sdk/server/mcp.js', () => ({
       McpServer: jest.fn().mockImplementation(function McpServerMock(this: any) {
-        this.tool = tool
+        this.registerTool = tool
         this.connect = connect
         this.close = close
       }),
@@ -185,7 +185,7 @@ describe('server startup in read-only mode', () => {
     }))
 
     const McpServer = jest.fn().mockImplementation(function McpServerMock(this: any) {
-      this.tool = tool
+      this.registerTool = tool
       this.connect = connect
       this.close = close
     })
@@ -649,7 +649,7 @@ describe('server startup in read-only mode', () => {
     }))
     jest.doMock('@modelcontextprotocol/sdk/server/mcp.js', () => ({
       McpServer: jest.fn().mockImplementation(function McpServerMock(this: any) {
-        this.tool = toolSpy
+        this.registerTool = toolSpy
         this.connect = jest.fn(async () => undefined)
         this.close = jest.fn(async () => undefined)
       }),

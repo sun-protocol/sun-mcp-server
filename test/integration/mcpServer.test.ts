@@ -1,4 +1,6 @@
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { setupTestMcpServer, teardownTestMcpServer, invokeToolForTest } from '../utils/testUtils'
 import { getProcessedOpenApi } from '../../src/openapiProcessor'
 import { mapOpenApiToMcpTools } from '../../src/mcpMapper'
@@ -106,27 +108,45 @@ describe('SUN.IO MCP Server Integration Tests', () => {
       error: 'API Error 404',
       data: { msg: 'Pool address does not exist' },
     })
-    const toolSpy = jest.spyOn(McpServer.prototype, 'tool')
-    try {
-      const openapiSpec = await getProcessedOpenApi(testSpecConfig)
-      const tools = mapOpenApiToMcpTools(openapiSpec, {
-        targetApiBaseUrl: testConfig.baseUrl,
-        filter: { whitelist: ['getPools'], blacklist: [] },
-      })
-      createMcpServer(openapiSpec, tools, { api: new SunAPI(), kit: new SunKit() }, false, {
+    const openapiSpec = await getProcessedOpenApi(testSpecConfig)
+    const tools = mapOpenApiToMcpTools(openapiSpec, {
+      targetApiBaseUrl: testConfig.baseUrl,
+      filter: { whitelist: ['getPools'], blacklist: [] },
+    })
+    const { server } = createMcpServer(
+      openapiSpec,
+      tools,
+      { api: new SunAPI(), kit: new SunKit() },
+      false,
+      {
         walletConfigured: false,
         readOnly: true,
         builtinFilter: { whitelist: [], blacklist: [] },
+      },
+    )
+    const client = new Client({ name: 'test-client', version: '1.0.0' })
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+    try {
+      await server.connect(serverTransport)
+      await client.connect(clientTransport)
+      const listed = await client.listTools()
+      expect(listed.tools).toMatchObject([
+        {
+          name: 'getPools',
+          description: tools[0].mcpToolDefinition.description,
+          annotations: { readOnlyHint: true },
+        },
+      ])
+      const result = await client.callTool({ name: 'getPools', arguments: {} })
+      expect(result).toMatchObject({
+        isError: true,
+        content: [
+          { type: 'text', text: 'Resource not found: API Error 404 (Pool address does not exist)' },
+        ],
       })
-      const registered = toolSpy.mock.calls.find(([name]) => name === 'getPools')
-      expect(registered).toBeDefined()
-      const handler = registered![registered!.length - 1] as (args: any) => Promise<any>
-      const result = await handler({})
-      expect(result.isError).toBe(true)
-      expect(result.content?.[0]?.text).toContain('Resource not found: API Error 404')
-      expect(result.content?.[0]?.text).toContain('Pool address does not exist')
     } finally {
-      toolSpy.mockRestore()
+      await client.close()
+      await server.close()
     }
   })
 })

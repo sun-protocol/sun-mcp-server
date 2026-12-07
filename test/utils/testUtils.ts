@@ -107,7 +107,7 @@ export async function setupTestMcpServer() {
       }
 
       return {
-        content: [{ type: 'text', text: JSON.stringify(result.data, null, 2) }],
+        content: [{ type: 'text' as const, text: JSON.stringify(result.data, null, 2) }],
       }
     }
 
@@ -115,7 +115,14 @@ export async function setupTestMcpServer() {
       server.tools[mcpToolDefinition.name] = handler
     }
 
-    server.tool(mcpToolDefinition.name, mcpToolDefinition.description, handler)
+    server.registerTool(
+      mcpToolDefinition.name,
+      {
+        description: mcpToolDefinition.description,
+        inputSchema: mcpToolDefinition.zodInputSchema ?? {},
+      },
+      (params) => handler({ params }),
+    )
   }
 
   const transport = new MockTestTransport()

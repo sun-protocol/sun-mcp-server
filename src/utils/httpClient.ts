@@ -1,8 +1,8 @@
 import { BlockList, isIP } from 'node:net'
 import { safeUrlForLogging } from './logging'
 
-const DEFAULT_FETCH_TIMEOUT_MS = 10000
-const DEFAULT_MAX_BYTES = 2 * 1024 * 1024 // 2MB
+export const DEFAULT_FETCH_TIMEOUT_MS = 10000
+export const DEFAULT_FETCH_MAX_BYTES = 2 * 1024 * 1024 // 2MB
 const MAX_REDIRECT_HOPS = 5
 const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308])
 
@@ -121,7 +121,7 @@ export async function fetchFromUrl(url: string, options?: FetchFromUrlOptions): 
       options?.timeoutMs ??
       parsePositiveEnvInt(process.env.FETCH_TIMEOUT_MS, DEFAULT_FETCH_TIMEOUT_MS)
     const maxBytes =
-      options?.maxBytes ?? parsePositiveEnvInt(process.env.FETCH_MAX_BYTES, DEFAULT_MAX_BYTES)
+      options?.maxBytes ?? parsePositiveEnvInt(process.env.FETCH_MAX_BYTES, DEFAULT_FETCH_MAX_BYTES)
     let activeRequest: AbortController
     timeout = setTimeout(() => activeRequest.abort(), timeoutMs)
 

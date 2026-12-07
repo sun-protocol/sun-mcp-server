@@ -3,7 +3,7 @@ import fs from 'fs'
 import path from 'path'
 import yargs from 'yargs'
 import { hideBin } from 'yargs/helpers'
-import { isHttpUrl } from './utils/httpClient'
+import { DEFAULT_FETCH_MAX_BYTES, DEFAULT_FETCH_TIMEOUT_MS, isHttpUrl } from './utils/httpClient'
 import { getConfigPaths, getPackageDirectory } from './utils/packagePaths'
 import { safeUrlForLogging } from './utils/logging'
 import {
@@ -370,13 +370,19 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
     securityCredentials: env.SECURITY_CREDENTIALS,
     headers: env.CUSTOM_HEADERS,
     disableXMcp: parseOptionalBooleanEnv(env.DISABLE_X_MCP, 'DISABLE_X_MCP'),
-    fetchTimeoutMs: parsePositiveInteger(env.FETCH_TIMEOUT_MS, 'FETCH_TIMEOUT_MS'),
-    fetchMaxBytes: parsePositiveInteger(env.FETCH_MAX_BYTES, 'FETCH_MAX_BYTES'),
-    allowPrivateUrls: parseOptionalBooleanEnv(env.ALLOW_PRIVATE_URLS, 'ALLOW_PRIVATE_URLS'),
     shutdownTimeoutMs: parsePositiveInteger(env.MCP_SHUTDOWN_TIMEOUT_MS, 'MCP_SHUTDOWN_TIMEOUT_MS'),
     tronNetwork: env.TRON_NETWORK?.trim() || undefined,
     tronRpcUrl: optionalTargetUrl(env.TRON_RPC_URL ?? undefined, 'TRON_RPC_URL'),
     tronGridApiKey: env.TRON_GRID_API_KEY?.trim() || undefined,
+  }
+
+  const fetchConfig = {
+    fetchTimeoutMs:
+      parsePositiveInteger(env.FETCH_TIMEOUT_MS, 'FETCH_TIMEOUT_MS') ?? DEFAULT_FETCH_TIMEOUT_MS,
+    fetchMaxBytes:
+      parsePositiveInteger(env.FETCH_MAX_BYTES, 'FETCH_MAX_BYTES') ?? DEFAULT_FETCH_MAX_BYTES,
+    allowPrivateUrls:
+      parseOptionalBooleanEnv(env.ALLOW_PRIVATE_URLS, 'ALLOW_PRIVATE_URLS') ?? false,
   }
 
   const specPath = getValueWithPriority(argv.spec, envValues.specPath, jsonConfig.spec, '')
@@ -609,9 +615,7 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
           overlayPaths: resolvePathList(selectedOverlays.value, selectedOverlays.baseDirectory),
           targetApiBaseUrl: resolvedTargetApiBaseUrl,
           requestTimeoutMs: resolvedTimeoutMs,
-          fetchTimeoutMs: envValues.fetchTimeoutMs ?? 10000,
-          fetchMaxBytes: envValues.fetchMaxBytes ?? 2 * 1024 * 1024,
-          allowPrivateUrls: envValues.allowPrivateUrls ?? false,
+          ...fetchConfig,
           customHeaders: {
             ...(shareHeaders ? customHeaders : {}),
             ...(includeEntryHeaders ? perSpecHeaders : {}),
@@ -630,9 +634,7 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
           overlayPaths: resolvePathList(overlays, overlaysBaseDirectory),
           targetApiBaseUrl: targetUrl,
           requestTimeoutMs,
-          fetchTimeoutMs: envValues.fetchTimeoutMs ?? 10000,
-          fetchMaxBytes: envValues.fetchMaxBytes ?? 2 * 1024 * 1024,
-          allowPrivateUrls: envValues.allowPrivateUrls ?? false,
+          ...fetchConfig,
           customHeaders,
           disableXMcp,
           filter: {
@@ -720,9 +722,7 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
     requestTimeoutMs: isMultiSpecDeployment
       ? requestTimeoutMs
       : resolvedSpecConfigs[0].requestTimeoutMs,
-    fetchTimeoutMs: envValues.fetchTimeoutMs ?? 10000,
-    fetchMaxBytes: envValues.fetchMaxBytes ?? 2 * 1024 * 1024,
-    allowPrivateUrls: envValues.allowPrivateUrls ?? false,
+    ...fetchConfig,
     shutdownTimeoutMs: envValues.shutdownTimeoutMs ?? 5000,
     tronNetwork: envValues.tronNetwork ?? 'mainnet',
     tronRpcUrl: envValues.tronRpcUrl,

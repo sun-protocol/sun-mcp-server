@@ -224,30 +224,23 @@ describe('HTTP Fetching Tests (SUN.IO)', () => {
       throw new Error(`Unexpected URL: ${url}`)
     })
 
-    jest.doMock('../../src/config', () => ({
-      config: {
-        specPath: specUrl,
-        overlayPaths: [],
-        mcpPort: 8080,
-        targetApiBaseUrl: undefined,
-        apiKey: undefined,
-        securitySchemeName: undefined,
-        securityCredentials: {},
-        customHeaders: {},
-        disableXMcp: false,
-        filter: { whitelist: null, blacklist: [] },
-      },
-    }))
-
     jest.doMock('../../src/utils/httpClient', () => ({
       isHttpUrl: (value: string) => value.startsWith('http://') || value.startsWith('https://'),
       fetchFromUrl: fetchMock,
     }))
 
     const { getProcessedOpenApi } = require('../../src/openapiProcessor')
-    const processed = await getProcessedOpenApi()
+    const processed = await getProcessedOpenApi({
+      specPath: specUrl,
+      overlayPaths: [],
+      fetchTimeoutMs: 750,
+      fetchMaxBytes: 4096,
+      allowPrivateUrls: false,
+    })
 
-    expect(fetchMock).toHaveBeenCalledWith(remoteSchemaUrl)
+    const expectedOptions = { timeoutMs: 750, maxBytes: 4096, allowPrivateUrls: false }
+    expect(fetchMock).toHaveBeenCalledWith(specUrl, expectedOptions)
+    expect(fetchMock).toHaveBeenCalledWith(remoteSchemaUrl, expectedOptions)
     expect(
       processed.paths['/price'].get.responses['200'].content['application/json'].schema.properties
         .price.type,
@@ -490,7 +483,7 @@ describe('HTTP Fetching Tests (SUN.IO)', () => {
 
       const { getProcessedOpenApi } = require('../../src/openapiProcessor')
       await expect(getProcessedOpenApi()).rejects.toThrow(remoteFragmentUrl)
-      expect(fetchMock).toHaveBeenCalledWith(remoteFragmentUrl)
+      expect(fetchMock.mock.calls.map(([url]) => url)).toContain(remoteFragmentUrl)
     } finally {
       await fs.rm(tempDir, { recursive: true, force: true })
     }
