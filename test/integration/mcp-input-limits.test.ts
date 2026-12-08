@@ -132,15 +132,58 @@ describe('MCP HTTP tool access and input limits', () => {
     expect(message.result.content[0].text).toMatch(/not found/i)
   })
 
-  it('rejects a request larger than 1 MiB before dispatch', async () => {
-    const response = await post({
-      jsonrpc: '2.0',
-      id: 1,
-      method: 'ping',
-      params: { padding: 'x'.repeat(1024 * 1024) },
+  it('returns 413 for an oversized declared length before waiting for the body', async () => {
+    const response = await new Promise<http.IncomingMessage>((resolve, reject) => {
+      const request = http.request(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+          Authorization: 'Bearer test-http-token',
+          'Content-Length': 1024 * 1024 + 1,
+        },
+      })
+      request.once('response', (incoming) => {
+        request.end()
+        resolve(incoming)
+      })
+      request.once('error', reject)
+      request.setTimeout(5000, () => request.destroy(new Error('Request timed out')))
+      // The server can close after the final response while a concurrent upload is still writing.
+      request.flushHeaders()
     })
-    expect(response.status).toBe(413)
-    await response.text()
+    expect(response.statusCode).toBe(413)
+    expect(response.headers.connection).toBe('close')
+    const chunks: Buffer[] = []
+    for await (const chunk of response) chunks.push(chunk)
+    expect(JSON.parse(Buffer.concat(chunks).toString())).toMatchObject({
+      jsonrpc: '2.0',
+      id: null,
+      error: { code: -32000, message: expect.stringContaining('1048576') },
+    })
+  })
+
+  it('preserves SDK error envelopes, protocol negotiation, and notification acknowledgements', async () => {
+    const ping = { jsonrpc: '2.0', id: 1, method: 'ping' }
+    for (const [headers, status] of [
+      [{ Accept: 'application/json' }, 406],
+      [{ 'Content-Type': 'text/plain; hint=application/json' }, 415],
+      [{ 'MCP-Protocol-Version': 'unsupported' }, 400],
+    ] as const) {
+      const response = await post(ping, headers)
+      expect(response.status).toBe(status)
+      expect(await response.json()).toMatchObject({
+        jsonrpc: '2.0',
+        id: null,
+        error: { code: -32000 },
+      })
+    }
+    const invalid = await post({ unrelated: true })
+    expect(invalid.status).toBe(400)
+    expect(await invalid.json()).toMatchObject({ id: null, error: { code: -32700 } })
+    const notification = await post({ jsonrpc: '2.0', method: 'notifications/initialized' })
+    expect(notification.status).toBe(202)
+    expect(await notification.text()).toBe('')
   })
 
   it('also rejects oversized chunked request bodies', async () => {

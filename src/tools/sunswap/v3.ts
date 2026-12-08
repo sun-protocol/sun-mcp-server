@@ -1,4 +1,6 @@
 import { z } from 'zod'
+import { SUNSWAP_V3_POSITION_MANAGER_MIN_ABI } from '@sun-protocol/sun-kit'
+import { bindPositionTokens, positionField } from './positionTokens'
 import {
   defaultLiquidityMinimum,
   defineSunswapTool,
@@ -146,11 +148,13 @@ export function createV3PositionTools({ kit }: SunswapToolsDeps) {
     defineSunswapTool({
       name: 'sunswap_v3_increase_liquidity',
       description:
-        'Increase liquidity of an existing SUNSWAP V3 position. Provide both desired amounts. Each minimum defaults to 95% of its desired amount. The deadline defaults to now + 30 min.',
+        'Increase liquidity of an existing SUNSWAP V3 position. Supplied token addresses are checked against the NFT before approval. Provide both desired amounts. Each minimum defaults to 95% of its desired amount. The deadline defaults to now + 30 min.',
       inputSchema: {
         network: swapNetworkParam(),
         positionManagerAddress: z.string().describe(PM_ADDRESS_DESC),
-        abi: optionalAbiParam(PM_ABI_SHORT_DESC),
+        abi: optionalAbiParam(
+          'Accepted for compatibility. Uses the official position manager ABI.',
+        ),
         tokenId: z.string().describe('Token ID of the V3 position NFT.'),
         token0: z.string().optional().describe('Token0 address. Supply for token approval.'),
         token1: z.string().optional().describe('Token1 address. Supply for token approval.'),
@@ -193,9 +197,28 @@ export function createV3PositionTools({ kit }: SunswapToolsDeps) {
           input.positionManagerAddress,
         )
         positionAmounts.parse(input)
+        const minimums = positionMinimums(input)
+        const position = await kit.readContract(
+          {
+            address: positionManagerAddress,
+            abi: SUNSWAP_V3_POSITION_MANAGER_MIN_ABI,
+            functionName: 'positions',
+            args: [input.tokenId],
+          },
+          network,
+        )
+        const tokens = bindPositionTokens(
+          positionField(position, 'token0', 2),
+          positionField(position, 'token1', 3),
+          input,
+        )
         return kit.increaseLiquidityV3({
           ...input,
-          ...positionMinimums(input),
+          ...minimums,
+          // Omitted tokens use existing allowances. Do not introduce a new approval.
+          token0: input.token0 === undefined ? undefined : tokens.token0,
+          token1: input.token1 === undefined ? undefined : tokens.token1,
+          abi: SUNSWAP_V3_POSITION_MANAGER_MIN_ABI,
           network,
           positionManagerAddress,
         })

@@ -632,6 +632,9 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
       )
     : []
   const validSpecEntries = useMultiSpecsFromJson ? fileSpecEntries : []
+  if (discoveredProject && validSpecEntries.length > 16) {
+    throw new Error('Automatically discovered configurations support up to 16 OpenAPI specs')
+  }
   const allowGlobalCliOrEnvOverride = isBundledConfig || validSpecEntries.length === 1
   const hasExplicitOverlaysOverride =
     argv.overlays !== undefined || envValues.overlays !== undefined

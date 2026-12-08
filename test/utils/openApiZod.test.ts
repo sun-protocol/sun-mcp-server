@@ -1,5 +1,9 @@
 import { z } from 'zod'
-import { createOpenApiSchemaCompiler, openApiSchemaToZod } from '../../src/utils/openApiZod'
+import {
+  createOpenApiCatalogBudget,
+  createOpenApiSchemaCompiler,
+  openApiSchemaToZod,
+} from '../../src/utils/openApiZod'
 
 describe('openApiSchemaToZod', () => {
   it('validates typeless numeric and nullable enums without deadlocking on string type', () => {
@@ -138,7 +142,9 @@ describe('OpenAPI input work limits', () => {
   })
 
   it('counts repeated metadata against input and catalog budgets', () => {
-    const compiler = createOpenApiSchemaCompiler()
+    const catalog = createOpenApiCatalogBudget()
+    const compiler = (schema: Parameters<typeof openApiSchemaToZod>[0]) =>
+      createOpenApiSchemaCompiler(catalog).compile(schema)
     const note = { type: 'string', example: 'a'.repeat(256 * 1024) } as const
     expect(() => compiler({ type: 'object', properties: { a: note, b: note } })).toThrow(
       /expansion limit/,

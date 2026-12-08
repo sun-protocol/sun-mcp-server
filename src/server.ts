@@ -7,7 +7,7 @@ import type { OpenAPIV3 } from 'openapi-types'
 import { z } from 'zod'
 import { SunKit, SunAPI } from '@sun-protocol/sun-kit'
 import { config, type AppConfig } from './config'
-import { getProcessedOpenApi } from './openapiProcessor'
+import { createProjectDocumentBudget, getProcessedOpenApi } from './openapiProcessor'
 import { mapOpenApiToMcpTools, shouldIncludeOperation } from './mcpMapper'
 import { executeApiCall } from './apiClient'
 import type { ApiClientResponse, MappedTool, RegisterToolFn, ToolAnnotations } from './types'
@@ -22,8 +22,13 @@ import {
   verifyBearerAuthHeader,
 } from './utils/httpAuth'
 import { getCompatibleMcpPaths } from './utils/mcpPath'
+import {
+  MAX_MCP_REQUEST_BODY_SIZE,
+  McpBodyAdmission,
+  McpIntakeError,
+} from './utils/mcpBodyAdmission'
 import { configureStatelessPost } from './utils/statelessHttp'
-import { openApiSchemaToZod } from './utils/openApiZod'
+import { createOpenApiCatalogBudget, openApiSchemaToZod } from './utils/openApiZod'
 
 const MCP_ALLOWED_HEADERS =
   'Content-Type, Accept, Authorization, MCP-Protocol-Version, MCP-Session-Id, Last-Event-ID'
@@ -34,7 +39,6 @@ const MCP_ALLOWED_HEADER_NAMES = new Set(
 const HEALTHCHECK_PATH = '/healthz'
 const DEFAULT_SHUTDOWN_TIMEOUT_MS = 5000
 const MAX_CONCURRENT_HTTP_REQUESTS = 64
-const MAX_MCP_REQUEST_BODY_SIZE = 1024 * 1024
 const MAX_MCP_READ_RESPONSE_BYTES = 8 * 1024 * 1024
 const MAX_TOOL_INPUT_ELEMENTS = 10_000
 
@@ -113,13 +117,18 @@ function validateCorsPreflight(req: IncomingMessage): string | null {
   return unknownHeader ? 'Forbidden: requested CORS header is not allowed' : null
 }
 
-function writeJsonRpcError(res: ServerResponse, statusCode: number, message: string): void {
+function writeJsonRpcError(
+  res: ServerResponse,
+  statusCode: number,
+  message: string,
+  code = -32000,
+): void {
   res.writeHead(statusCode, { 'Content-Type': 'application/json' })
   res.end(
     JSON.stringify({
       jsonrpc: '2.0',
       error: {
-        code: -32000,
+        code,
         message,
       },
       id: null,
@@ -407,66 +416,79 @@ export async function startServer(customConfig?: AppConfig): Promise<RunningServ
       (activeConfig.specConfigs.length === 1 && activeConfig.specConfigs[0].targetApiBaseUrl) ||
       '',
   )?.origin
-  const openapiSpecs: any[] = []
-  let mappedTools: MappedTool[] = []
-  for (const [index, specCfg] of activeConfig.specConfigs.entries()) {
-    const specLabel = isHttpUrl(specCfg.specPath)
-      ? safeUrlForLogging(specCfg.specPath)
-      : specCfg.specPath
-    console.error(
-      `Loading spec [${index + 1}/${activeConfig.specConfigs.length}] from: ${specLabel}`,
-    )
-    const openapiSpec = await getProcessedOpenApi(specCfg)
-    openapiSpecs.push(openapiSpec)
+  const specCount = activeConfig.specConfigs.length
+  if (!specCount) throw new Error('No OpenAPI specs available after processing')
+  const projectSpec = activeConfig.specConfigs.find((spec) => spec.projectRoot)
+  const documents = projectSpec && createProjectDocumentBudget(projectSpec)
+  const projectCatalog = projectSpec && createOpenApiCatalogBudget(1024)
+  let serverInfo = resolveServerInfo(undefined, specCount)
+  const mappedTools: MappedTool[] = []
+  try {
+    for (const [index, specCfg] of activeConfig.specConfigs.entries()) {
+      const specLabel = isHttpUrl(specCfg.specPath)
+        ? safeUrlForLogging(specCfg.specPath)
+        : specCfg.specPath
+      console.error(
+        `Loading spec [${index + 1}/${activeConfig.specConfigs.length}] from: ${specLabel}`,
+      )
+      const openapiSpec = await getProcessedOpenApi(
+        specCfg,
+        specCfg.projectRoot ? documents : undefined,
+      )
+      if (index === 0) serverInfo = resolveServerInfo(openapiSpec, specCount)
 
-    const mapped = mapOpenApiToMcpTools(openapiSpec, {
-      targetApiBaseUrl: specCfg.targetApiBaseUrl,
-      publicOnly: specCfg.publicOnly,
-      requestTimeoutMs: specCfg.requestTimeoutMs,
-      customHeaders: specCfg.customHeaders,
-      disableXMcp: specCfg.disableXMcp,
-      filter: specCfg.filter,
-      toolPrefix: specCfg.toolPrefix,
-      credentials: credentialOrigin
-        ? {
-            origin: credentialOrigin,
-            apiKey: activeConfig.apiKey,
-            securitySchemeName: activeConfig.securitySchemeName,
-            securityCredentials: activeConfig.securityCredentials,
+      const mapped = mapOpenApiToMcpTools(
+        openapiSpec,
+        {
+          targetApiBaseUrl: specCfg.targetApiBaseUrl,
+          publicOnly: specCfg.publicOnly,
+          requestTimeoutMs: specCfg.requestTimeoutMs,
+          customHeaders: specCfg.customHeaders,
+          disableXMcp: specCfg.disableXMcp,
+          filter: specCfg.filter,
+          toolPrefix: specCfg.toolPrefix,
+          credentials: credentialOrigin
+            ? {
+                origin: credentialOrigin,
+                apiKey: activeConfig.apiKey,
+                securitySchemeName: activeConfig.securitySchemeName,
+                securityCredentials: activeConfig.securityCredentials,
+              }
+            : undefined,
+        },
+        specCfg.projectRoot ? projectCatalog : undefined,
+      )
+      if (publicOnly) {
+        const approvedOrigin =
+          specCfg.targetApiBaseUrl && URL.parse(specCfg.targetApiBaseUrl)?.origin
+        for (const { apiCallDetails } of mapped) {
+          if (!isReadOnlyHttpMethod(apiCallDetails.method)) continue
+          const target = URL.parse(apiCallDetails.serverUrl)
+          if (
+            !target ||
+            !['http:', 'https:'].includes(target.protocol) ||
+            target.origin !== approvedOrigin ||
+            isPrivateOrLocalHost(target.hostname) ||
+            target.username ||
+            target.password ||
+            target.pathname !== '/' ||
+            target.search ||
+            apiCallDetails.pathTemplate.includes('?')
+          ) {
+            throw new Error(
+              'Anonymous HTTP requires explicitly configured public upstream URLs with a root base path and no credentials or fixed query parameters.',
+            )
           }
-        : undefined,
-    })
-    if (publicOnly) {
-      const approvedOrigin = specCfg.targetApiBaseUrl && URL.parse(specCfg.targetApiBaseUrl)?.origin
-      for (const { apiCallDetails } of mapped) {
-        if (!isReadOnlyHttpMethod(apiCallDetails.method)) continue
-        const target = URL.parse(apiCallDetails.serverUrl)
-        if (
-          !target ||
-          !['http:', 'https:'].includes(target.protocol) ||
-          target.origin !== approvedOrigin ||
-          isPrivateOrLocalHost(target.hostname) ||
-          target.username ||
-          target.password ||
-          target.pathname !== '/' ||
-          target.search ||
-          apiCallDetails.pathTemplate.includes('?')
-        ) {
-          throw new Error(
-            'Anonymous HTTP requires explicitly configured public upstream URLs with a root base path and no credentials or fixed query parameters.',
-          )
+          apiCallDetails.publicOnly = true
         }
-        apiCallDetails.publicOnly = true
       }
+      for (const tool of mapped) mappedTools.push(tool)
     }
-    mappedTools = mappedTools.concat(mapped)
+    documents?.check()
+  } finally {
+    documents?.close()
   }
 
-  if (openapiSpecs.length === 0) {
-    throw new Error('No OpenAPI specs available after processing')
-  }
-
-  const primarySpec = openapiSpecs[0]
   const rawNetwork =
     'tronNetwork' in activeConfig ? activeConfig.tronNetwork : process.env.TRON_NETWORK
   const rawRpcUrl =
@@ -499,7 +521,6 @@ export async function startServer(customConfig?: AppConfig): Promise<RunningServ
     activeConfig.transport !== 'streamable-http',
     activeConfig.transport === 'streamable-http' ? MAX_CONCURRENT_HTTP_REQUESTS : Infinity,
   )
-  const serverInfo = resolveServerInfo(primarySpec, activeConfig.specConfigs.length)
 
   if (activeConfig.transport === 'streamable-http') {
     const mcpAuthTokens = activeConfig.mcpAuthTokens ?? []
@@ -525,6 +546,7 @@ export async function startServer(customConfig?: AppConfig): Promise<RunningServ
     )
     const compatibleMcpPaths = getCompatibleMcpPaths(activeConfig.mcpPath)
     const inFlightRequests = new Set<Promise<void>>()
+    const bodyAdmission = new McpBodyAdmission()
     let shuttingDown = false
     let closePromise: Promise<void> | undefined
 
@@ -599,9 +621,11 @@ export async function startServer(customConfig?: AppConfig): Promise<RunningServ
           return
         }
 
-        if (inFlightRequests.size >= MAX_CONCURRENT_HTTP_REQUESTS) {
+        const body = await bodyAdmission.receive(req)
+        if (res.destroyed || req.socket.destroyed) return
+        if (shuttingDown || inFlightRequests.size >= MAX_CONCURRENT_HTTP_REQUESTS) {
           res.setHeader('Connection', 'close')
-          writeJsonRpcError(res, 503, 'Server is busy')
+          writeJsonRpcError(res, 503, shuttingDown ? 'Server is shutting down' : 'Server is busy')
           return
         }
 
@@ -620,7 +644,7 @@ export async function startServer(customConfig?: AppConfig): Promise<RunningServ
           try {
             await server.connect(transport)
             configureStatelessPost(transport, writeToolNames, MAX_MCP_READ_RESPONSE_BYTES)
-            await transport.handleRequest(req, res)
+            await transport.handleRequest(req, res, body)
           } finally {
             await server.close().catch(() => {
               console.error('Failed to close per-request MCP server')
@@ -632,6 +656,13 @@ export async function startServer(customConfig?: AppConfig): Promise<RunningServ
         inFlightRequests.add(requestTask)
         await requestTask
       } catch (err: any) {
+        if (err instanceof McpIntakeError) {
+          if (!res.destroyed) {
+            if (!req.complete) res.setHeader('Connection', 'close')
+            writeJsonRpcError(res, err.status, err.message, err.rpcCode)
+          }
+          return
+        }
         console.error('Error handling HTTP MCP request:', safeErrorCode(err?.code))
         if (!res.headersSent) {
           res.writeHead(500, { 'Content-Type': 'application/json' })
@@ -669,6 +700,7 @@ export async function startServer(customConfig?: AppConfig): Promise<RunningServ
         if (closePromise) return closePromise
 
         shuttingDown = true
+        bodyAdmission.close()
         closePromise = (async () => {
           const activeRequests = Array.from(inFlightRequests)
           console.error(`Draining ${activeRequests.length} in-flight MCP request(s)`)
@@ -681,6 +713,7 @@ export async function startServer(customConfig?: AppConfig): Promise<RunningServ
       },
       async forceClose(): Promise<void> {
         shuttingDown = true
+        bodyAdmission.close()
         httpServer.closeAllConnections?.()
         console.error('Forced MCP HTTP connection shutdown')
       },

@@ -430,7 +430,7 @@ Mint a new SUNSWAP V3 concentrated liquidity position. Provide both desired amou
 
 ### sunswap_v3_increase_liquidity
 
-Increase liquidity of an existing SUNSWAP V3 position. Provide both desired amounts. Each minimum defaults to 95% of its desired amount. The deadline defaults to now + 30 min.
+Increase liquidity of an existing SUNSWAP V3 position. Supplied token addresses are checked against the NFT before approval. Provide both desired amounts. Each minimum defaults to 95% of its desired amount. The deadline defaults to now + 30 min.
 
 - 风险: `write, destructive, open-world`
 
@@ -438,7 +438,7 @@ Increase liquidity of an existing SUNSWAP V3 position. Provide both desired amou
 | --- | --- | --- |
 | `network` | 否 | TRON network: mainnet or nile (defaults to the deployment network) |
 | `positionManagerAddress` | 是 | SUNSWAP V3 NonfungiblePositionManager contract address. |
-| `abi` | 否 | Optional position manager ABI. |
+| `abi` | 否 | Accepted for compatibility. Uses the official position manager ABI. |
 | `tokenId` | 是 | Token ID of the V3 position NFT. |
 | `token0` | 否 | Token0 address. Supply for token approval. |
 | `token1` | 否 | Token1 address. Supply for token approval. |
@@ -495,17 +495,17 @@ Mint a new SUNSWAP V4 concentrated liquidity position. Uses Permit2 for token au
 
 ### sunswap_v4_increase_liquidity
 
-Increase liquidity of an existing SUNSWAP V4 position. Uses Permit2 for token authorization. Requires token0/token1 for proper authorization. Provide both desired amounts. Slippage applies to each amount when calculating maximum spend.
+Increase liquidity of an existing SUNSWAP V4 position. Supply both currencies and their desired amounts in matching order. Checks the NFT pool key before Permit2 approval. Supports pools with zero hooks and the SunKit tick spacing for their fee tier. Slippage applies to each maximum spend.
 
 - 风险: `write, destructive, open-world`
 
 | 参数 | 必填 | 说明 / 默认行为 |
 | --- | --- | --- |
-| `network` | 否 | TRON network: mainnet or nile (default: mainnet) |
+| `network` | 否 | TRON network: mainnet or nile (defaults to the deployment network) |
 | `tokenId` | 是 | Token ID of the V4 position NFT. |
 | `token0` | 是 | Token0 contract address (base58). Required for authorization. |
 | `token1` | 是 | Token1 contract address (base58). Required for authorization. |
-| `fee` | 否 | Pool fee tier for lookup. Defaults to 500. |
+| `fee` | 否 | Pool fee tier. Defaults to the fee recorded on the NFT. |
 | `amount0Desired` | 是 | Desired token0 amount in raw units. |
 | `amount1Desired` | 是 | Desired token1 amount in raw units. |
 | `slippage` | 否 | Slippage as a fraction below 1 (0.005 = 0.5%, 0.05 = 5%). Values from 1 to below 100 are percentage points (1 = 1%, 5 = 5%). Defaults to 5%. |
@@ -547,7 +547,7 @@ Collect accrued fees from an existing SUNSWAP V4 position. Uses CLOSE_CURRENCY t
 
 ### sunswap_swap
 
-Execute a token swap on SUN.IO via the Universal Router. Automatically finds the best route, handles Permit2 approval/signing, and broadcasts the transaction. SunKit 1.2.0 trusts the output token in the quote. Use sunswap_swap_exact_input when the output asset must be bound to an explicit route.
+Automatically route a swap on SUN.IO. The input asset, output asset and raw input amount are checked against the route before wallet authorization.
 
 - 风险: `write, destructive, open-world`
 
@@ -556,5 +556,5 @@ Execute a token swap on SUN.IO via the Universal Router. Automatically finds the
 | `tokenIn` | 是 | Input token contract address (base58). Use TRX address for native TRX. |
 | `tokenOut` | 是 | Output token contract address (base58). |
 | `amountIn` | 是 | Amount of input token in raw units (e.g. '1000000' for 1 USDT with 6 decimals). |
-| `network` | 否 | TRON network: mainnet, nile, or shasta (default: mainnet) |
+| `network` | 否 | TRON network: mainnet or nile (defaults to the deployment network) |
 | `slippage` | 否 | Slippage tolerance as a decimal (e.g. 0.005 for 0.5%). Default: 0.005 |

@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { executeAutoSwap } from './autoSwap'
 import {
   anyNetworkParam,
   defineSunswapTool,
@@ -80,7 +81,7 @@ export function createSimpleSwapTool({ kit }: SunswapToolsDeps) {
   return defineSunswapTool({
     name: 'sunswap_swap',
     description:
-      'Execute a token swap on SUN.IO via the Universal Router. Automatically finds the best route, handles Permit2 approval/signing, and broadcasts the transaction. SunKit 1.2.0 trusts the output token in the quote. Use sunswap_swap_exact_input when the output asset must be bound to an explicit route.',
+      'Automatically route a swap on SUN.IO. The input asset, output asset and raw input amount are checked against the route before wallet authorization.',
     inputSchema: {
       tokenIn: z
         .string()
@@ -91,13 +92,13 @@ export function createSimpleSwapTool({ kit }: SunswapToolsDeps) {
         .describe(
           "Amount of input token in raw units (e.g. '1000000' for 1 USDT with 6 decimals).",
         ),
-      network: anyNetworkParam(),
+      network: swapNetworkParam(),
       slippage: optionalSlippageParam(
         'Slippage tolerance as a decimal (e.g. 0.005 for 0.5%). Default: 0.005',
       ),
     },
     annotations: WRITE_ANNOTATIONS('SUNSwap Simple Swap'),
     errorPrefix: 'Error executing swap',
-    execute: async (input) => kit.swap(input),
+    execute: (input) => executeAutoSwap(kit, input),
   })
 }

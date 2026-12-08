@@ -12,7 +12,7 @@ import type {
 import { config, type SpecToolFilter, type ToolFilterConfig } from './config'
 import { hasOutboundApiCredentials } from './utils/httpAuth'
 import { allowsLauncherRoute, isValidOpenApiPath } from './utils/openApiPath'
-import { createOpenApiSchemaCompiler } from './utils/openApiZod'
+import { createOpenApiCatalogBudget, createOpenApiSchemaCompiler } from './utils/openApiZod'
 
 export interface MapperOptions {
   credentials?: ApiCredentials
@@ -95,8 +95,8 @@ function mergeOperationParameters(
 export function mapOpenApiToMcpTools(
   openapi: ProcessedOpenAPI,
   options?: MapperOptions,
+  catalog = createOpenApiCatalogBudget(),
 ): MappedTool[] {
-  const openApiSchemaToZod = createOpenApiSchemaCompiler()
   const mappedTools: MappedTool[] = []
   const globalSecurity = openapi.security || null
   const securitySchemes = openapi.components?.securitySchemes || undefined
@@ -210,6 +210,10 @@ export function mapOpenApiToMcpTools(
         pathItem.summary ||
         'No description available.'
 
+      if (catalog.remainingTools <= 0) throw new Error('OpenAPI mapped tool limit exceeded')
+      catalog.remainingTools--
+      const compiler = createOpenApiSchemaCompiler(catalog)
+      compiler.charge([toolName, toolDescription, path, baseServerUrl])
       const allParameters = mergeOperationParameters(pathItem.parameters, operation.parameters)
 
       const zodInputSchema: Record<string, z.ZodTypeAny> = {}
@@ -227,10 +231,11 @@ export function mapOpenApiToMcpTools(
           if (key.startsWith('x-')) paramExtensions[key] = val
         }
 
-        let paramZod = openApiSchemaToZod(param.schema, paramExtensions)
-        compiledParamSchemas[`${location}:${param.name}`] = paramZod
         const description =
           param.description || param.schema.description || `Parameter: ${param.name}`
+        compiler.charge([param.name, description])
+        let paramZod = compiler.compile(param.schema, paramExtensions)
+        compiledParamSchemas[`${location}:${param.name}`] = paramZod
         paramZod = paramZod.describe(description)
         zodInputSchema[param.name] = param.required ? paramZod : paramZod.optional()
       }
@@ -241,9 +246,10 @@ export function mapOpenApiToMcpTools(
           const contentTypes = Object.keys(operation.requestBody.content || {})
           const bodyMeta: Record<string, unknown> =
             contentTypes.length > 0 ? { 'x-content-types': contentTypes } : {}
-          let bodyZod = openApiSchemaToZod(jsonContent, bodyMeta)
+          let bodyZod = compiler.compile(jsonContent, bodyMeta)
           compiledBodySchema = bodyZod
           if (operation.requestBody.description) {
+            compiler.charge(operation.requestBody.description)
             bodyZod = bodyZod.describe(operation.requestBody.description)
           }
           zodInputSchema['requestBody'] = operation.requestBody.required

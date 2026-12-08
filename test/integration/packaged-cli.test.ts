@@ -312,6 +312,20 @@ describe('packaged CLI', () => {
     }
   })
 
+  it('limits multi-spec discovery and allows a longer explicitly selected config', () => {
+    const { loadConfig } = require('../../src/config') as typeof import('../../src/config')
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'sun-mcp-spec-list-'))
+    const file = path.join(cwd, 'openapi-mcp.json')
+    try {
+      const specs = Array.from({ length: 17 }, (_, i) => ({ spec: `api-${i}.json` }))
+      fs.writeFileSync(file, JSON.stringify({ specs }))
+      expect(() => loadConfig({ cwd, env: {}, argv: [] })).toThrow(/16.*spec/i)
+      expect(loadConfig({ cwd, env: {}, argv: ['--config', file] }).specConfigs).toHaveLength(17)
+    } finally {
+      fs.rmSync(cwd, { recursive: true, force: true })
+    }
+  })
+
   it('limits project-selected upstreams to public connections and pins all specs to a launcher target', () => {
     const { loadConfig } = require('../../src/config') as typeof import('../../src/config')
     const { mapOpenApiToMcpTools } =

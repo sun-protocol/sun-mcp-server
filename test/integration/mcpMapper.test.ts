@@ -1,5 +1,6 @@
 import path from 'path'
 import { mapOpenApiToMcpTools } from '../../src/mcpMapper'
+import { createOpenApiCatalogBudget } from '../../src/utils/openApiZod'
 import { getProcessedOpenApi } from '../../src/openapiProcessor'
 import { testConfig } from '../fixtures/test-config'
 import { config, type SpecConfig } from '../../src/config'
@@ -49,6 +50,41 @@ describe('MCP Mapper Integration Tests (SUN.IO)', () => {
     expect(tokenAddressSchema).toBeDefined()
     expect(tokenAddressSchema['x-parameter-location']).toBe('query')
     expect(tokenAddressSchema.type).toBe('string')
+  })
+
+  it('budgets repeated published descriptions across parameters and the request body', () => {
+    const description = 'a'.repeat(190_000)
+    const op = {
+      operationId: 'lookup',
+      parameters: ['a', 'b'].map((name) => ({
+        name,
+        in: 'query',
+        schema: { type: 'string' },
+        description,
+      })),
+      requestBody: { description, content: { 'application/json': { schema: { type: 'string' } } } },
+    }
+    const spec = { paths: { '/lookup': { post: op } } } as any
+    expect(() => mapOpenApiToMcpTools(spec)).toThrow(/expansion limit/)
+    op.requestBody.description = 'body'
+    expect(mapOpenApiToMcpTools(spec)[0].mcpToolDefinition.inputSchema.properties).toMatchObject({
+      a: { description },
+      b: { description },
+      requestBody: { description: 'body' },
+    })
+  })
+
+  it('shares published tool and metadata limits across project specs', () => {
+    const spec = { paths: { '/status': { get: { operationId: 'status' } } } }
+    const catalog = createOpenApiCatalogBudget(1)
+    expect(mapOpenApiToMcpTools(spec, undefined, catalog)).toHaveLength(1)
+    expect(() => mapOpenApiToMcpTools(spec, undefined, catalog)).toThrow(/tool limit/)
+    const metadata = { remaining: 100_000, remainingTools: 10 }
+    const described = {
+      paths: { '/status': { get: { operationId: 'status', description: 's'.repeat(30_000) } } },
+    }
+    expect(mapOpenApiToMcpTools(described, undefined, metadata)).toHaveLength(1)
+    expect(() => mapOpenApiToMcpTools(described, undefined, metadata)).toThrow(/expansion limit/)
   })
 
   it('maps API call details correctly for getPools', () => {

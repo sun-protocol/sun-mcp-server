@@ -126,30 +126,36 @@ export function openApiSchemaToZod(
   schema?: OpenAPIV3.SchemaObject,
   extraMeta?: Record<string, unknown>,
 ): z.ZodTypeAny {
-  return createOpenApiSchemaCompiler()(schema, extraMeta)
+  return createOpenApiSchemaCompiler().compile(schema, extraMeta)
 }
 
-/** One compiler per mapped document bounds total work across operations sharing input models. */
-export function createOpenApiSchemaCompiler() {
-  let catalogRemaining = 32 * 1024 * 1024
-  return (schema?: OpenAPIV3.SchemaObject, extraMeta?: Record<string, unknown>): z.ZodTypeAny => {
-    let remaining = Math.min(catalogRemaining, 1024 * 1024)
-    function consume(cost: number) {
-      remaining -= cost
-      catalogRemaining -= cost
-      if (remaining < 0) throw new Error('OpenAPI input schema expansion limit exceeded')
-    }
-    function charge(value: unknown) {
-      consume(documentWork(value, remaining, 'OpenAPI input schema'))
-    }
-    if (extraMeta) charge(extraMeta)
-    if (!schema) return extraMeta ? z.string().meta(extraMeta) : z.string()
-    charge(schema)
-    function compile(item: OpenAPIV3.SchemaObject, meta?: Record<string, unknown>): z.ZodTypeAny {
-      consume(256)
-      return compileNode(item, compile, consume, charge, meta)
-    }
-    return compile(schema, extraMeta)
+export function createOpenApiCatalogBudget(maxTools = Infinity) {
+  return { remaining: 32 * 1024 * 1024, remainingTools: maxTools }
+}
+
+/** Charge each published input and its metadata to both the operation and the catalog. */
+export function createOpenApiSchemaCompiler(catalog = createOpenApiCatalogBudget()) {
+  let remaining = Math.min(catalog.remaining, 1024 * 1024)
+  function consume(cost: number) {
+    remaining -= cost
+    catalog.remaining -= cost
+    if (remaining < 0) throw new Error('OpenAPI input schema expansion limit exceeded')
+  }
+  function charge(value: unknown) {
+    consume(documentWork(value, remaining, 'OpenAPI input schema'))
+  }
+  function compile(item: OpenAPIV3.SchemaObject, meta?: Record<string, unknown>): z.ZodTypeAny {
+    consume(256)
+    return compileNode(item, compile, consume, charge, meta)
+  }
+  return {
+    charge,
+    compile(schema?: OpenAPIV3.SchemaObject, extraMeta?: Record<string, unknown>): z.ZodTypeAny {
+      if (extraMeta) charge(extraMeta)
+      if (!schema) return extraMeta ? z.string().meta(extraMeta) : z.string()
+      charge(schema)
+      return compile(schema, extraMeta)
+    },
   }
 }
 

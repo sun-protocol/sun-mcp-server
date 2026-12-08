@@ -1,16 +1,28 @@
 import { z } from 'zod'
+import { SunKit } from '@sun-protocol/sun-kit'
+import { V4 } from '@sun-protocol/universal-router-sdk'
+import { bindPositionTokens, positionField } from './positionTokens'
 import {
   defineSunswapTool,
   positionAmounts,
   optionalDeadlineParam,
   optionalUnsignedIntParam,
   optionalV4SlippageParam,
+  swapNetworkParam,
   v4NetworkParam,
   v4SlippagePercent,
   WRITE_ANNOTATIONS,
   type SunswapToolsDeps,
 } from './shared'
-import { abiAddress, resolveAndValidateOptionalRecipient } from './swapValidation'
+import {
+  abiAddress,
+  resolveAndValidateOptionalRecipient,
+  resolveSwapNetwork,
+} from './swapValidation'
+
+// SunKit 1.2 constructs the V4 increase key using these tick spacings and zero hook flags.
+const feeTickSpacing: Readonly<Record<number, number>> = { 100: 1, 500: 10, 3000: 60, 10000: 200 }
+const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000'
 
 function fundedPositionSlippage(input: {
   token0: string
@@ -26,10 +38,7 @@ function fundedPositionSlippage(input: {
   const tokens = [abiAddress(input.token0), abiAddress(input.token1)]
   if (tokens[0] === tokens[1]) throw new Error('Liquidity requires two different tokens.')
   for (const [i, amount] of [amount0Desired, amount1Desired].entries()) {
-    const limit =
-      tokens[i] === '0x0000000000000000000000000000000000000000'
-        ? BigInt(Number.MAX_SAFE_INTEGER)
-        : (1n << 128n) - 1n
+    const limit = tokens[i] === ZERO_ADDRESS ? BigInt(Number.MAX_SAFE_INTEGER) : (1n << 128n) - 1n
     if ((BigInt(amount) * bps) / 10000n > limit) {
       throw new Error(`Token${i} amount including slippage exceeds the supported range.`)
     }
@@ -107,9 +116,9 @@ export function createV4Tools({ kit }: SunswapToolsDeps) {
     defineSunswapTool({
       name: 'sunswap_v4_increase_liquidity',
       description:
-        'Increase liquidity of an existing SUNSWAP V4 position. Uses Permit2 for token authorization. Requires token0/token1 for proper authorization. Provide both desired amounts. Slippage applies to each amount when calculating maximum spend.',
+        'Increase liquidity of an existing SUNSWAP V4 position. Supply both currencies and their desired amounts in matching order. Checks the NFT pool key before Permit2 approval. Supports pools with zero hooks and the SunKit tick spacing for their fee tier. Slippage applies to each maximum spend.',
       inputSchema: {
-        network: v4NetworkParam(),
+        network: swapNetworkParam(),
         tokenId: z.string().describe('Token ID of the V4 position NFT.'),
         token0: z
           .string()
@@ -117,7 +126,11 @@ export function createV4Tools({ kit }: SunswapToolsDeps) {
         token1: z
           .string()
           .describe('Token1 contract address (base58). Required for authorization.'),
-        fee: z.number().int().optional().describe('Pool fee tier for lookup. Defaults to 500.'),
+        fee: z
+          .number()
+          .int()
+          .optional()
+          .describe('Pool fee tier. Defaults to the fee recorded on the NFT.'),
         ...positionAmounts.shape,
         slippage: optionalV4SlippageParam(),
         deadline: optionalDeadlineParam(),
@@ -125,7 +138,45 @@ export function createV4Tools({ kit }: SunswapToolsDeps) {
       annotations: WRITE_ANNOTATIONS('SUNSwap V4 Increase Liquidity'),
       errorPrefix: 'Error increasing V4 liquidity',
       execute: async (input) => {
-        return kit.increaseLiquidityV4({ ...input, slippage: fundedPositionSlippage(input) })
+        const slippage = fundedPositionSlippage(input)
+        const network = resolveSwapNetwork(input.network, kit.network)
+        const position = await kit.readContract(
+          {
+            address: SunKit.getCLPositionManagerAddress(network),
+            abi: V4.CLPositionManagerAbi.filter(
+              (entry) => entry.type === 'function' && entry.name === 'getPoolAndPositionInfo',
+            ),
+            functionName: 'getPoolAndPositionInfo',
+            args: [input.tokenId],
+          },
+          network,
+        )
+        const key = positionField(position, 'poolKey', 0)
+        const tokens = bindPositionTokens(
+          positionField(key, 'currency0', 0),
+          positionField(key, 'currency1', 1),
+          input,
+        )
+        const fee = positionField(key, 'fee', 3)
+        if (typeof fee !== 'bigint' || fee < 0n || fee > 0xffffffn) {
+          throw new Error('Position manager returned an invalid V4 fee.')
+        }
+        const positionFee = Number(fee)
+        if (input.fee !== undefined && input.fee !== positionFee) {
+          throw new Error('Supplied fee does not match the NFT position fee.')
+        }
+        const parameters = V4.encodePoolParameters({
+          tickSpacing: feeTickSpacing[positionFee] ?? 10,
+        })
+        if (
+          abiAddress(positionField(key, 'hooks', 2)) !== ZERO_ADDRESS ||
+          positionField(key, 'parameters', 4) !== parameters
+        ) {
+          throw new Error(
+            'SunKit cannot increase this position with its custom hooks or pool parameters.',
+          )
+        }
+        return kit.increaseLiquidityV4({ ...input, ...tokens, network, fee: positionFee, slippage })
       },
     }),
 

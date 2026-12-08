@@ -369,7 +369,7 @@ Both tools are read-only and do not require a wallet.
 
 Key tools:
 
-- `sunswap_swap` — automatic routing. **Open issue in SunKit 1.2.0.** The Universal Router branch uses the output asset from the quote without verifying it against the requested token. A faulty quote can result in a different asset. Use `sunswap_swap_exact_input` when a fixed route is required.
+- `sunswap_swap` — automatically routes a swap. The server checks the route against the requested assets and raw input amount before authorization and uses that same route to build the transaction.
 - `sunswap_swap_exact_input` — execute an exact-input swap via the smart router
 
 Swap tools can operate in:
@@ -424,10 +424,14 @@ The higher-level SUNSwap tools automatically compute or fill in parameters so th
 - V3 and V4 mint and increase require positive `amount0Desired` and `amount1Desired` in raw units. SunKit 1.2.0 interprets zero as permission to calculate a new amount from the pool price. These tools reject a missing or zero budget before any approval.
 - Mint and increase default each minimum to 95% of the supplied positive desired amount, rounded up in raw units. Decrease requires both quoted minimums in pool token order. One minimum may be zero for a one-sided position.
 
+V3 increase checks supplied approval tokens against the NFT on the official position manager. Omit a token to use its existing allowance.
+
 **V4 Mint (`sunswap_v4_mint_position`):**
 
 - If tick range is omitted, defaults to ±100 × tickSpacing around the current price
 - For V4 mint and increase, the configured slippage (default 5%) increases the maximum spend on each supplied amount. Set slippage to zero to use the supplied amounts as hard caps.
+
+V4 increase reads the fee from the NFT and checks both currencies before approval. The pool must use zero hooks and the tick spacing SunKit supports for that fee.
 
 **Swap tools:**
 

@@ -1223,7 +1223,7 @@
     },
     {
       "name": "sunswap_v3_increase_liquidity",
-      "description": "Increase liquidity of an existing SUNSWAP V3 position. Provide both desired amounts. Each minimum defaults to 95% of its desired amount. The deadline defaults to now + 30 min.",
+      "description": "Increase liquidity of an existing SUNSWAP V3 position. Supplied token addresses are checked against the NFT before approval. Provide both desired amounts. Each minimum defaults to 95% of its desired amount. The deadline defaults to now + 30 min.",
       "parameters": [
         {
           "name": "network",
@@ -1238,7 +1238,7 @@
         {
           "name": "abi",
           "required": false,
-          "description": "Optional position manager ABI."
+          "description": "Accepted for compatibility. Uses the official position manager ABI."
         },
         {
           "name": "tokenId",
@@ -1452,12 +1452,12 @@
     },
     {
       "name": "sunswap_v4_increase_liquidity",
-      "description": "Increase liquidity of an existing SUNSWAP V4 position. Uses Permit2 for token authorization. Requires token0/token1 for proper authorization. Provide both desired amounts. Slippage applies to each amount when calculating maximum spend.",
+      "description": "Increase liquidity of an existing SUNSWAP V4 position. Supply both currencies and their desired amounts in matching order. Checks the NFT pool key before Permit2 approval. Supports pools with zero hooks and the SunKit tick spacing for their fee tier. Slippage applies to each maximum spend.",
       "parameters": [
         {
           "name": "network",
           "required": false,
-          "description": "TRON network: mainnet or nile (default: mainnet)"
+          "description": "TRON network: mainnet or nile (defaults to the deployment network)"
         },
         {
           "name": "tokenId",
@@ -1477,7 +1477,7 @@
         {
           "name": "fee",
           "required": false,
-          "description": "Pool fee tier for lookup. Defaults to 500."
+          "description": "Pool fee tier. Defaults to the fee recorded on the NFT."
         },
         {
           "name": "amount0Desired",
@@ -1616,7 +1616,7 @@
     },
     {
       "name": "sunswap_swap",
-      "description": "Execute a token swap on SUN.IO via the Universal Router. Automatically finds the best route, handles Permit2 approval/signing, and broadcasts the transaction. SunKit 1.2.0 trusts the output token in the quote. Use sunswap_swap_exact_input when the output asset must be bound to an explicit route.",
+      "description": "Automatically route a swap on SUN.IO. The input asset, output asset and raw input amount are checked against the route before wallet authorization.",
       "parameters": [
         {
           "name": "tokenIn",
@@ -1636,7 +1636,7 @@
         {
           "name": "network",
           "required": false,
-          "description": "TRON network: mainnet, nile, or shasta (default: mainnet)"
+          "description": "TRON network: mainnet or nile (defaults to the deployment network)"
         },
         {
           "name": "slippage",

@@ -10,9 +10,11 @@ import {
   fetchFromUrl,
   getFetchLimits,
   type FetchFromUrlOptions,
+  type FetchTransferBudget,
 } from './utils/httpClient'
 import type { SpecConfig } from './config'
 import { safeUrlForLogging } from './utils/logging'
+import { readProjectDocument } from './utils/projectDocument'
 
 const resourceForLogging = (resource: string): string =>
   isHttpUrl(resource) ? safeUrlForLogging(resource) : resource
@@ -134,13 +136,13 @@ function qualifyRemoteReferences(document: unknown, baseRemoteUrl: string): void
   }
 }
 
-// These limits apply to one configured spec, including its remote root, references and overlays.
-const MAX_REMOTE_DOCUMENTS = 32
-const DEFAULT_REMOTE_BYTES = 8 * 1024 * 1024
+// All project-selected specs share these limits. Explicitly trusted specs budget their remote reads individually.
+const MAX_DOCUMENTS = 32
+const DEFAULT_GRAPH_BYTES = 8 * 1024 * 1024
 const MAX_CONCURRENT_READS = 4
-const DEFAULT_REMOTE_DEADLINE_MS = 30_000
+const DEFAULT_GRAPH_DEADLINE_MS = 30_000
 
-class RemoteDocumentBudget {
+class DocumentBudget {
   private readonly controller = new AbortController()
   private readonly waiters: Array<() => void> = []
   private documents = 0
@@ -152,10 +154,10 @@ class RemoteDocumentBudget {
   private readonly maxBytes: number
   private readonly timeoutMs: number
 
-  constructor(private readonly options: FetchFromUrlOptions) {
+  constructor(options: FetchFromUrlOptions) {
     const limits = getFetchLimits(options)
-    this.maxBytes = Math.max(DEFAULT_REMOTE_BYTES, limits.maxBytes)
-    this.timeoutMs = Math.max(DEFAULT_REMOTE_DEADLINE_MS, limits.timeoutMs)
+    this.maxBytes = Math.max(DEFAULT_GRAPH_BYTES, limits.maxBytes)
+    this.timeoutMs = Math.max(DEFAULT_GRAPH_DEADLINE_MS, limits.timeoutMs)
   }
 
   private abort(message: string): never {
@@ -166,21 +168,20 @@ class RemoteDocumentBudget {
 
   check(): void {
     this.controller.signal.throwIfAborted()
-    if (performance.now() >= this.expiresAt) this.abort('Remote OpenAPI load deadline exceeded')
+    if (performance.now() >= this.expiresAt) this.abort('OpenAPI load deadline exceeded')
   }
 
-  get hasRemoteDocuments(): boolean {
+  get hasDocuments(): boolean {
     return this.documents > 0
   }
 
-  async read(url: string): Promise<string> {
+  async read<T>(load: (transfer: FetchTransferBudget) => Promise<T>): Promise<T> {
     this.check()
-    if (++this.documents > MAX_REMOTE_DOCUMENTS)
-      this.abort('Remote OpenAPI document limit exceeded')
+    if (++this.documents > MAX_DOCUMENTS) this.abort('OpenAPI document limit exceeded')
     if (!this.deadline) {
       this.expiresAt = performance.now() + this.timeoutMs
       this.deadline = setTimeout(() => {
-        this.controller.abort(new Error('Remote OpenAPI load deadline exceeded'))
+        this.controller.abort(new Error('OpenAPI load deadline exceeded'))
       }, this.timeoutMs).unref()
     }
     if (this.active >= MAX_CONCURRENT_READS) {
@@ -188,17 +189,27 @@ class RemoteDocumentBudget {
     } else {
       this.active++
     }
+    const signal = this.controller.signal
+    let onAbort: (() => void) | undefined
     try {
       this.check()
-      return await fetchFromUrl(url, this.options, {
-        signal: this.controller.signal,
+      // A filesystem syscall already in progress can outlive the deadline. Release the
+      // caller immediately; the loader still owns and closes its descriptor on completion.
+      const aborted = new Promise<never>((_, reject) => {
+        onAbort = () => reject(signal.reason)
+        signal.addEventListener('abort', onAbort, { once: true })
+      })
+      const loaded = load({
+        signal,
         consumeBytes: (count) => {
           this.check()
           this.bytes += count
-          if (this.bytes > this.maxBytes) this.abort('Remote OpenAPI byte limit exceeded')
+          if (this.bytes > this.maxBytes) this.abort('OpenAPI byte limit exceeded')
         },
       })
+      return await Promise.race([aborted, loaded])
     } finally {
+      if (onAbort) signal.removeEventListener('abort', onAbort)
       const next = this.waiters.shift()
       if (next) next()
       else this.active--
@@ -211,25 +222,37 @@ class RemoteDocumentBudget {
   }
 }
 
-async function resolveProjectFile(filePath: string, projectRoot: string): Promise<string> {
-  const realPath = await fs.realpath(filePath)
-  const relative = path.relative(projectRoot, realPath)
-  if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
-    throw new Error('Local OpenAPI files must stay within the project directory.')
+function fetchOptions(spec: SpecConfig): FetchFromUrlOptions {
+  return {
+    timeoutMs: spec.fetchTimeoutMs,
+    maxBytes: spec.fetchMaxBytes,
+    allowPrivateUrls: spec.allowPrivateUrls,
   }
-  return realPath
 }
 
-async function loadSpec(
-  filePath: string,
-  budget: RemoteDocumentBudget,
-  projectRoot?: string,
-): Promise<any> {
+export function createProjectDocumentBudget(spec: SpecConfig) {
+  return new DocumentBudget(fetchOptions(spec))
+}
+
+function readRemote(url: string, spec: SpecConfig, budget: DocumentBudget) {
+  return budget.read((transfer) => fetchFromUrl(url, fetchOptions(spec), transfer))
+}
+
+function readLocal(filePath: string, spec: SpecConfig, budget: DocumentBudget) {
+  const { projectRoot } = spec
+  if (!projectRoot) return fs.readFile(filePath)
+  const { maxBytes } = getFetchLimits(fetchOptions(spec))
+  return budget.read((transfer) => readProjectDocument(filePath, projectRoot, maxBytes, transfer))
+}
+
+async function loadSpec(spec: SpecConfig, budget: DocumentBudget): Promise<any> {
+  const { specPath: filePath, projectRoot } = spec
   const safeFilePath = resourceForLogging(filePath)
   console.error(`Loading OpenAPI spec from: ${safeFilePath}`)
   try {
     const readRemoteDocument = async (url: string, isReference: boolean) => {
-      const parsed = parseDocumentContent(await budget.read(url), url, isReference)
+      const content = await readRemote(url, spec, budget)
+      const parsed = parseDocumentContent(content, url, isReference)
       qualifyRemoteReferences(parsed, url)
       return parsed
     }
@@ -256,7 +279,7 @@ async function loadSpec(
                   const localPath = /^file:/i.test(file.url)
                     ? fileURLToPath(file.url)
                     : decodeURIComponent(file.url)
-                  return fs.readFile(await resolveProjectFile(localPath, projectRoot))
+                  return readLocal(localPath, spec, budget)
                 },
               }
             : undefined,
@@ -326,19 +349,16 @@ function validateOverlay(overlay: any): boolean {
 
 async function loadOverlay(
   filePath: string,
-  budget: RemoteDocumentBudget,
-  projectRoot?: string,
+  spec: SpecConfig,
+  budget: DocumentBudget,
 ): Promise<any> {
   const safeFilePath = resourceForLogging(filePath)
   console.error(`Loading overlay file: ${safeFilePath}`)
   try {
     const content = isHttpUrl(filePath)
-      ? await budget.read(filePath)
-      : await fs.readFile(
-          projectRoot ? await resolveProjectFile(filePath, projectRoot) : filePath,
-          'utf-8',
-        )
-    const overlay = parseDocumentContent(content, filePath)
+      ? await readRemote(filePath, spec, budget)
+      : await readLocal(filePath, spec, budget)
+    const overlay = parseDocumentContent(content.toString(), filePath)
     validateOverlay(overlay)
     return overlay
   } catch (err: any) {
@@ -347,7 +367,10 @@ async function loadOverlay(
   }
 }
 
-export async function getProcessedOpenApi(specConfig?: SpecConfig): Promise<any> {
+export async function getProcessedOpenApi(
+  specConfig?: SpecConfig,
+  sharedBudget?: DocumentBudget,
+): Promise<any> {
   const selectedSpec: SpecConfig = specConfig ??
     config.specConfigs?.[0] ?? {
       specPath: config.specPath,
@@ -358,24 +381,19 @@ export async function getProcessedOpenApi(specConfig?: SpecConfig): Promise<any>
       disableXMcp: config.disableXMcp ?? false,
       filter: config.filter || { whitelist: null, blacklist: [] },
     }
-  const fetchOptions: FetchFromUrlOptions = {
-    timeoutMs: selectedSpec.fetchTimeoutMs,
-    maxBytes: selectedSpec.fetchMaxBytes,
-    allowPrivateUrls: selectedSpec.allowPrivateUrls,
-  }
-  const budget = new RemoteDocumentBudget(fetchOptions)
+  const budget = sharedBudget ?? createProjectDocumentBudget(selectedSpec)
   let baseApi
   try {
-    baseApi = await loadSpec(selectedSpec.specPath, budget, selectedSpec.projectRoot)
+    baseApi = await loadSpec(selectedSpec, budget)
 
     if (selectedSpec.overlayPaths.length > 0) {
       console.error(`Applying overlays...`)
       const overlayApplier = new OverlayApplier()
       let remainingOverlayMs = 5000
       for (const overlayPath of selectedSpec.overlayPaths) {
-        const overlayJson = await loadOverlay(overlayPath, budget, selectedSpec.projectRoot)
+        const overlayJson = await loadOverlay(overlayPath, selectedSpec, budget)
         try {
-          if (selectedSpec.projectRoot || budget.hasRemoteDocuments) {
+          if (budget.hasDocuments) {
             const started = performance.now()
             if (remainingOverlayMs <= 0) throw new Error('OpenAPI overlay time limit exceeded')
             baseApi = await applyBoundedOverlay(baseApi, overlayJson, Math.ceil(remainingOverlayMs))
@@ -398,7 +416,7 @@ export async function getProcessedOpenApi(specConfig?: SpecConfig): Promise<any>
     budget.check()
     throw err
   } finally {
-    budget.close()
+    if (!sharedBudget) budget.close()
   }
 
   if (!selectedSpec.targetApiBaseUrl && (!baseApi.servers || baseApi.servers.length === 0)) {

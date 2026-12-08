@@ -14,6 +14,7 @@ jest.mock('@bankofai/agent-wallet', () => ({
 }))
 
 jest.mock('@sun-protocol/universal-router-sdk', () => ({
+  V4: jest.requireActual('@sun-protocol/universal-router-sdk').V4,
   TradePlanner: class {
     commands = '0x'
     inputs: any[] = []
@@ -31,7 +32,8 @@ jest.mock('@sun-protocol/permit2-sdk', () => ({
 }))
 
 import { optionalSlippageParam, optionalV4SlippageParam } from '../../src/tools/sunswap/shared'
-import { SunKit } from '@sun-protocol/sun-kit'
+import { SUNSWAP_V3_POSITION_MANAGER_MIN_ABI, SunKit } from '@sun-protocol/sun-kit'
+import { V4 } from '@sun-protocol/universal-router-sdk'
 import { TronWeb, utils } from 'tronweb'
 import { registerSunswapTools, type SunswapToolsDeps } from '../../src/tools/sunswap'
 
@@ -70,6 +72,17 @@ const v2Amounts = {
   amountBDesired: '200000',
 }
 
+// The WTRX address sorts before USDT in the contracts' currency order.
+const positionToken0 = TronWeb.address.toHex(v2Amounts.tokenB)
+const positionToken1 = TronWeb.address.toHex(v2Amounts.tokenA)
+const positionPoolKey = {
+  currency0: positionToken0,
+  currency1: positionToken1,
+  hooks: '41' + '00'.repeat(20),
+  fee: 500n,
+  parameters: V4.encodePoolParameters({ tickSpacing: 10 }),
+}
+
 function mockKit(overrides: Record<string, jest.Mock> = {}) {
   return {
     network: 'mainnet',
@@ -79,21 +92,18 @@ function mockKit(overrides: Record<string, jest.Mock> = {}) {
       .mockResolvedValue([{ address: 'TAddr1', type: 'TRX', balance: '100000000' }]),
     quoteExactInput: jest.fn().mockResolvedValue('99000000'),
     swapExactInput: jest.fn().mockResolvedValue({ txid: 'tx-swap-input', result: true }),
-    swap: jest.fn().mockResolvedValue({
-      txid: 'tx-swap',
-      route: {
-        amountIn: '1000000',
-        amountOut: '990000',
-        symbols: ['USDT', 'TRX'],
-        poolVersions: ['V3'],
-        impact: '0.01',
-      },
-    }),
     ensureTokenAllowance: jest.fn().mockResolvedValue(undefined),
     sendContractTx: jest.fn().mockResolvedValue({ txid: 'tx-v2-add', result: true }),
     removeLiquidityV2: jest.fn().mockResolvedValue({ txid: 'tx-v2-rm', result: true }),
     mintPositionV3: jest.fn().mockResolvedValue({ txid: 'tx-v3-mint', tokenId: '12345' }),
     increaseLiquidityV3: jest.fn().mockResolvedValue({ txid: 'tx-v3-inc' }),
+    readContract: jest
+      .fn()
+      .mockImplementation(async ({ functionName }) =>
+        functionName === 'getPoolAndPositionInfo'
+          ? { poolKey: positionPoolKey, info: 0n }
+          : { token0: positionToken0, token1: positionToken1, fee: 3000n },
+      ),
     decreaseLiquidityV3: jest.fn().mockResolvedValue({ txid: 'tx-v3-dec' }),
     collectPositionV3: jest.fn().mockResolvedValue({
       estimatedFees: { amount0: '100', amount1: '200' },
@@ -450,6 +460,7 @@ describe('sunswap tool handlers', () => {
       const v2 = 'TMn1qrmYUMSTXo9babrJLzepKZoPC7M6Sy'
       const v3 = 'TPQzqHbCzQfoVdAV6bLwGDos8Lk2UjXz2R'
       const position = {
+        tokenId: '1',
         positionManagerAddress: v3,
         amount0Desired: '2',
         amount1Desired: '2',
@@ -653,38 +664,6 @@ describe('sunswap tool handlers', () => {
     })
   })
 
-  describe('sunswap_swap', () => {
-    const params = {
-      tokenIn: 'TTokenIn',
-      tokenOut: 'TTokenOut',
-      amountIn: '1000000',
-    }
-
-    it('returns swap result from kit.swap', async () => {
-      const result = await handlers.sunswap_swap(params)
-      const data = jsonOf(result)
-
-      expect(data.txid).toBe('tx-swap')
-      expect(data.route.amountOut).toBe('990000')
-      expect(kit.swap).toHaveBeenCalledWith(expect.objectContaining(params))
-    })
-
-    it('forwards optional slippage and network', async () => {
-      await handlers.sunswap_swap({ ...params, network: 'nile', slippage: 0.01 })
-      expect(kit.swap).toHaveBeenCalledWith(
-        expect.objectContaining({ network: 'nile', slippage: 0.01 }),
-      )
-    })
-
-    it('returns isError on failure', async () => {
-      kit.swap.mockRejectedValueOnce(new Error('route not found'))
-      const result = await handlers.sunswap_swap(params)
-
-      expect(result.isError).toBe(true)
-      expect(textOf(result)).toContain('route not found')
-    })
-  })
-
   describe('sunswap_v2_add_liquidity', () => {
     const params = {
       routerAddress: 'TNJVzGqKBWkJxJB5XYSqGAwUTV15U24pPq',
@@ -855,6 +834,7 @@ describe('sunswap tool handlers', () => {
     ['sunswap_v3_increase_liquidity', 'increaseLiquidityV3'],
   ] as const)('sets integer minimums before %s enters SunKit', async (name, method) => {
     const input = {
+      tokenId: '1',
       positionManagerAddress: 'TLSWrv7eC1AZCXkRjpqMZUmvgd99cj7pPF',
       amount0Desired: '101',
       amount1Desired: '1',
@@ -891,6 +871,24 @@ describe('sunswap tool handlers', () => {
       expect(kit[method]).not.toHaveBeenCalled()
     },
   )
+
+  it.each([
+    ['sunswap_v3_increase_liquidity', 'increaseLiquidityV3'],
+    ['sunswap_v4_increase_liquidity', 'increaseLiquidityV4'],
+  ] as const)('stops %s on failed or malformed position reads', async (name, method) => {
+    const input = {
+      positionManagerAddress: 'TLSWrv7eC1AZCXkRjpqMZUmvgd99cj7pPF',
+      tokenId: '1',
+      token0: v2Amounts.tokenB,
+      token1: v2Amounts.tokenA,
+      amount0Desired: '1',
+      amount1Desired: '2',
+    }
+    kit.readContract.mockRejectedValueOnce(new Error('unavailable')).mockResolvedValueOnce([])
+    expect((await handlers[name](input)).isError).toBe(true)
+    expect((await handlers[name](input)).isError).toBe(true)
+    expect(kit[method]).not.toHaveBeenCalled()
+  })
 
   it('requires quoted floors before V3 decrease enters SunKit', async () => {
     const input = {
@@ -965,9 +963,62 @@ describe('sunswap tool handlers', () => {
       const result = await handlers.sunswap_v3_increase_liquidity(params)
       expect(jsonOf(result).txid).toBe('tx-v3-inc')
       expect(kit.increaseLiquidityV3).toHaveBeenCalledWith(
-        expect.objectContaining({ tokenId: '12345' }),
+        expect.objectContaining({ tokenId: '12345', token0: undefined, token1: undefined }),
       )
     })
+
+    it('binds each supplied side before entering SunKit', async () => {
+      for (const hints of [
+        { token0: v2Amounts.tokenA },
+        { token1: v2Amounts.tokenB },
+        { token0: v2Amounts.tokenA, token1: v2Amounts.tokenA },
+        { token0: v2Amounts.tokenB, token1: params.positionManagerAddress },
+      ]) {
+        expect(
+          (await handlers.sunswap_v3_increase_liquidity({ ...params, ...hints })).isError,
+        ).toBe(true)
+      }
+      expect(kit.increaseLiquidityV3).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      { token0: positionToken0, expected0: v2Amounts.tokenB },
+      { token1: positionToken1, expected1: v2Amounts.tokenA },
+      {
+        token0: positionToken1,
+        token1: positionToken0,
+        expected0: v2Amounts.tokenA,
+        expected1: v2Amounts.tokenB,
+      },
+    ])(
+      'preserves supplied approval sides and budgets using canonical addresses and ABI',
+      async ({ token0, token1, expected0, expected1 }) => {
+        const result = await handlers.sunswap_v3_increase_liquidity({
+          ...params,
+          token0,
+          token1,
+          abi: [],
+        })
+        expect(result.isError).not.toBe(true)
+        expect(kit.readContract).toHaveBeenCalledWith(
+          {
+            address: params.positionManagerAddress,
+            functionName: 'positions',
+            args: [params.tokenId],
+            abi: SUNSWAP_V3_POSITION_MANAGER_MIN_ABI,
+          },
+          'mainnet',
+        )
+        expect(kit.increaseLiquidityV3).toHaveBeenCalledWith(
+          expect.objectContaining({
+            ...params,
+            abi: SUNSWAP_V3_POSITION_MANAGER_MIN_ABI,
+            token0: expected0,
+            token1: expected1,
+          }),
+        )
+      },
+    )
 
     it('rejects untrusted positionManagerAddress before approving tokens', async () => {
       const result = await handlers.sunswap_v3_increase_liquidity({
@@ -1111,6 +1162,7 @@ describe('sunswap tool handlers', () => {
     ]) {
       const slippage = schema.parse(value)
       await handlers[name]({
+        tokenId: '1',
         token0: v2Amounts.tokenA,
         token1: v2Amounts.tokenB,
         amount0Desired: '1',
@@ -1218,6 +1270,69 @@ describe('sunswap tool handlers', () => {
       expect(kit.increaseLiquidityV4).toHaveBeenCalledWith(
         expect.objectContaining({ tokenId: '99' }),
       )
+    })
+
+    it('binds the reversed input pair, budgets and omitted fee to the Nile NFT', async () => {
+      kit.network = 'nile'
+      const packed = V4.encodePoolParameters({ tickSpacing: 60 })
+      const encoded = utils.abi.encodeParams(
+        ['(address,address,address,uint24,bytes32)', 'uint256'],
+        [
+          [
+            '0x' + positionToken0.slice(2),
+            '0x' + positionToken1.slice(2),
+            '0x' + positionPoolKey.hooks.slice(2),
+            3000n,
+            packed,
+          ],
+          0n,
+        ],
+      )
+      kit.readContract.mockImplementationOnce(
+        ({ abi }: { abi: Parameters<typeof utils.abi.decodeParamsV2ByABI>[0][] }) =>
+          utils.abi.decodeParamsV2ByABI(abi[0], encoded),
+      )
+      const result = await handlers.sunswap_v4_increase_liquidity({
+        ...params,
+        token0: '0x' + positionToken1.slice(2),
+      })
+      expect(result.isError).not.toBe(true)
+      expect(kit.readContract).toHaveBeenCalledWith(
+        expect.objectContaining({
+          address: SunKit.getCLPositionManagerAddress('nile'),
+          functionName: 'getPoolAndPositionInfo',
+          args: ['99'],
+          abi: [
+            V4.CLPositionManagerAbi.find(
+              (entry) => entry.type === 'function' && entry.name === 'getPoolAndPositionInfo',
+            ),
+          ],
+        }),
+        'nile',
+      )
+      expect(kit.increaseLiquidityV4).toHaveBeenCalledWith(
+        expect.objectContaining({
+          ...params,
+          network: 'nile',
+          fee: 3000,
+        }),
+      )
+    })
+
+    it('rejects an inconsistent currency, fee, hook, or packed pool parameter before entering SunKit', async () => {
+      for (const [changes, key] of [
+        [{ token0: 'TLSWrv7eC1AZCXkRjpqMZUmvgd99cj7pPF' }, positionPoolKey],
+        [{ fee: 3000 }, positionPoolKey],
+        [{}, { ...positionPoolKey, hooks: positionToken0 }],
+        [{}, { ...positionPoolKey, parameters: V4.encodePoolParameters({ tickSpacing: 60 }) }],
+        [{}, { ...positionPoolKey, parameters: undefined }],
+      ] as const) {
+        kit.readContract.mockResolvedValueOnce({ poolKey: key })
+        expect(
+          (await handlers.sunswap_v4_increase_liquidity({ ...params, ...changes })).isError,
+        ).toBe(true)
+      }
+      expect(kit.increaseLiquidityV4).not.toHaveBeenCalled()
     })
 
     it('returns isError on failure', async () => {

@@ -1,3 +1,5 @@
+import { PassThrough } from 'stream'
+
 describe('server startup in read-only mode', () => {
   afterEach(() => {
     jest.resetModules()
@@ -142,7 +144,16 @@ describe('server startup in read-only mode', () => {
       closeAllConnections: jest.fn(),
     }
     const createServer = jest.fn((handler) => {
-      requestHandler = handler
+      requestHandler = (request, response) => {
+        if (request instanceof PassThrough) return handler(request, response)
+        const stream = Object.assign(new PassThrough(), request, {
+          headers: { accept: 'application/json, text/event-stream', ...request.headers },
+          headersDistinct: { 'content-type': ['application/json'] },
+          socket: { remoteAddress: '127.0.0.1' },
+        })
+        stream.end(JSON.stringify({ jsonrpc: '2.0', method: 'ping', id: 1 }))
+        return handler(stream, response)
+      }
       return httpServer
     })
     const serverConfig = {
@@ -254,6 +265,30 @@ describe('server startup in read-only mode', () => {
       }
       return response
     }
+
+    const pendingPost = () =>
+      Object.assign(new PassThrough(), {
+        method: 'POST',
+        url: '/mcp',
+        headers: {
+          host: '127.0.0.1',
+          authorization: 'Bearer test-token',
+          accept: 'application/json, text/event-stream',
+        },
+        headersDistinct: { 'content-type': ['application/json'] },
+        socket: { remoteAddress: '127.0.0.1' },
+      })
+    const incomplete = pendingPost()
+    const intakeResponse = createResponse()
+    const receiving = requestHandler!(incomplete, intakeResponse)
+    incomplete.write('{')
+    await new Promise(setImmediate)
+    expect(McpServer).not.toHaveBeenCalled()
+    expect(runningServer.getInFlightRequestCount()).toBe(0)
+    incomplete.end('}')
+    await receiving
+    expect(intakeResponse.writeHead).toHaveBeenCalledWith(400, expect.any(Object))
+    expect(McpServer).not.toHaveBeenCalled()
 
     const optionsResponse = createResponse()
     await requestHandler!(
@@ -468,23 +503,27 @@ describe('server startup in read-only mode', () => {
       writeResponse,
     )
 
-    await Promise.resolve()
+    await new Promise(setImmediate)
     expect(runningServer.getInFlightRequestCount()).toBe(2)
 
-    const heldRequests = Array.from({ length: 62 }, () =>
-      requestHandler!(
-        {
-          method: 'POST',
-          url: '/',
-          headers: {
-            host: '127.0.0.1:18080',
-            authorization: 'Bearer test-token',
-            'x-request-kind': 'read',
+    const heldRequests: Promise<void>[] = []
+    for (let i = 0; i < 62; i++) {
+      heldRequests.push(
+        requestHandler!(
+          {
+            method: 'POST',
+            url: '/',
+            headers: {
+              host: '127.0.0.1:18080',
+              authorization: 'Bearer test-token',
+              'x-request-kind': 'read',
+            },
           },
-        },
-        createResponse(),
-      ),
-    )
+          createResponse(),
+        ),
+      )
+      await new Promise(setImmediate)
+    }
     const busyResponse = createResponse()
     const allocations = McpServer.mock.calls.length
     await requestHandler!(
@@ -509,7 +548,12 @@ describe('server startup in read-only mode', () => {
     )
     expect(healthUnderLoad.writeHead).toHaveBeenCalledWith(200, expect.any(Object))
 
+    const pendingResponse = createResponse()
+    const pendingRead = requestHandler!(pendingPost(), pendingResponse)
     const shutdown = runningServer.close()
+    await pendingRead
+    expect(pendingResponse.writeHead).toHaveBeenCalledWith(503, expect.any(Object))
+    expect(pendingResponse.setHeader).toHaveBeenCalledWith('Connection', 'close')
     await Promise.resolve()
     expect(httpServer.close).toHaveBeenCalledTimes(1)
     expect(httpServer.closeIdleConnections).toHaveBeenCalledTimes(1)

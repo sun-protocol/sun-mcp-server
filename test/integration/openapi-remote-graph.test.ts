@@ -1,8 +1,12 @@
 import { jest } from '@jest/globals'
+import { appendFileSync } from 'node:fs'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { getProcessedOpenApi } from '../../src/openapiProcessor'
+import { loadConfig } from '../../src/config'
+import { startServer } from '../../src/server'
+import { createProjectDocumentBudget, getProcessedOpenApi } from '../../src/openapiProcessor'
+import { readProjectDocument } from '../../src/utils/projectDocument'
 
 const base = 'https://specs.example/'
 const options = {
@@ -81,6 +85,159 @@ it('limits concurrent remote document reads while allowing all parts within the 
   expect((await getProcessedOpenApi(options))['x-parts']).toEqual(refs.map(() => true))
   expect(fetch).toHaveBeenCalledTimes(refs.length + 1)
   expect(peak).toBeLessThanOrEqual(4)
+})
+
+it('bounds individual project roots, references and overlays with the host byte limit', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sun-mcp-local-bytes-'))
+  const specPath = path.join(dir, 'openapi.json')
+  const part = path.join(dir, 'part.json')
+  const overlay = path.join(dir, 'overlay.json')
+  try {
+    const spec = { ...options, specPath, projectRoot: await fs.realpath(dir), fetchMaxBytes: 512 }
+    await fs.writeFile(specPath, root([]).padEnd(513))
+    await expect(getProcessedOpenApi(spec)).rejects.toThrow()
+    await fs.writeFile(specPath, root(['part.json']))
+    await fs.writeFile(part, 'true'.padEnd(513))
+    await expect(getProcessedOpenApi(spec)).rejects.toThrow()
+    await fs.writeFile(part, 'true'.padEnd(512))
+    expect((await getProcessedOpenApi(spec))['x-parts']).toEqual([true])
+    await fs.writeFile(
+      overlay,
+      JSON.stringify({
+        overlay: '1.0.0',
+        info: { title: 'Test', version: '1' },
+        actions: [],
+      }).padEnd(513),
+    )
+    await expect(getProcessedOpenApi({ ...spec, overlayPaths: [overlay] })).rejects.toThrow(/bytes/)
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
+it('requires a regular file for project overlays', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sun-mcp-local-type-'))
+  try {
+    const specPath = path.join(dir, 'openapi.json')
+    await fs.writeFile(specPath, root([]))
+    await expect(
+      getProcessedOpenApi({
+        ...options,
+        specPath,
+        projectRoot: await fs.realpath(dir),
+        overlayPaths: [dir],
+      }),
+    ).rejects.toThrow(/regular file/)
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
+it('enforces the document size limit if a regular file grows during a read', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sun-mcp-growing-file-'))
+  try {
+    const file = path.join(dir, 'part.json')
+    await fs.writeFile(file, 'true')
+    const consumeBytes = jest.fn().mockImplementationOnce(() => appendFileSync(file, '     '))
+    await expect(
+      readProjectDocument(file, await fs.realpath(dir), 8, {
+        signal: new AbortController().signal,
+        consumeBytes,
+      }),
+    ).rejects.toThrow(/exceeds 8 bytes/)
+    expect(consumeBytes.mock.calls[0]).toEqual([4])
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
+it('shares document slots across all roots, references and overlays at project startup', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sun-mcp-project-count-'))
+  const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('true'))
+  try {
+    const refs = Array.from({ length: 30 }, (_, index) => base + index + '.json')
+    await fs.writeFile(path.join(dir, 'first.json'), root(refs))
+    await fs.writeFile(path.join(dir, 'second.json'), root([]))
+    await fs.writeFile(
+      path.join(dir, 'openapi-mcp.json'),
+      JSON.stringify({
+        specs: [{ spec: 'first.json' }, { spec: 'second.json', overlays: ['unused.json'] }],
+      }),
+    )
+    const config = loadConfig({ cwd: dir, argv: [], env: {}, logSummary: false })
+    await expect(startServer(config)).rejects.toThrow(/document limit/)
+    expect(fetch).toHaveBeenCalledTimes(30)
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
+it('charges actual local file bytes across distinct project specs', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sun-mcp-project-bytes-'))
+  const specPath = path.join(dir, 'openapi.json')
+  const spec = {
+    ...options,
+    specPath,
+    projectRoot: await fs.realpath(dir),
+    fetchMaxBytes: 4 * 1024 * 1024,
+  }
+  const budget = createProjectDocumentBudget(spec)
+  try {
+    await fs.writeFile(specPath, root([]).padEnd(spec.fetchMaxBytes))
+    await fs.writeFile(path.join(dir, 'next.json'), root(['openapi.json#/info']))
+    expect((await getProcessedOpenApi(spec, budget)).info.title).toBe('Catalog')
+    await expect(
+      getProcessedOpenApi({ ...spec, specPath: path.join(dir, 'next.json') }, budget),
+    ).rejects.toThrow(/byte limit/)
+  } finally {
+    budget.close()
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
+it('releases a project load at the graph deadline while local I/O is pending', async () => {
+  jest.useFakeTimers()
+  let release!: (value: string) => void
+  jest.spyOn(fs, 'realpath').mockImplementationOnce(
+    () =>
+      new Promise<string>((resolve) => {
+        release = resolve
+      }),
+  )
+  const specPath = path.resolve('pending.json')
+  const loaded = getProcessedOpenApi({ ...options, specPath, projectRoot: process.cwd() })
+  const check = expect(loaded).rejects.toThrow(/deadline/)
+  try {
+    await jest.advanceTimersByTimeAsync(30_000)
+    await check
+  } finally {
+    release(specPath)
+  }
+})
+
+it('binds each project read to the checked file even if a parent path is stale', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sun-mcp-local-open-'))
+  try {
+    const projectRoot = await fs.realpath(dir)
+    const nested = path.join(projectRoot, 'data')
+    const alias = path.join(projectRoot, 'alias')
+    const specPath = path.join(projectRoot, 'openapi.json')
+    await fs.mkdir(nested)
+    await fs.symlink(nested, alias)
+    await fs.writeFile(path.join(nested, 'part.json'), 'true')
+    await fs.writeFile(specPath, root(['alias/part.json']))
+    const spec = { ...options, specPath, projectRoot }
+    expect((await getProcessedOpenApi(spec))['x-parts']).toEqual([true])
+    const realpath = fs.realpath.bind(fs)
+    jest
+      .spyOn(fs, 'realpath')
+      .mockImplementation(async (file) =>
+        file === path.join(alias, 'part.json') ? file : realpath(file),
+      )
+    await expect(getProcessedOpenApi(spec)).rejects.toThrow()
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
 })
 
 it('counts the remote root, dependencies and overlays in the same document limit', async () => {
