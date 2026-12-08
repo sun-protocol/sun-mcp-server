@@ -324,7 +324,7 @@ Get TRX and TRC20 balances for a wallet on TRON, useful for SUN.IO/SUNSWAP portf
 | --- | --- | --- |
 | `network` | no | TRON network: mainnet, nile, or shasta (default: mainnet) |
 | `ownerAddress` | no | Wallet address; if omitted, uses the active SUNSWAP wallet. |
-| `tokens` | yes | Assets to query. Include at least one entry, e.g. [{ type: 'TRX' }] or TRC20 tokens. |
+| `tokens` | yes | Query 1 to 16 assets, e.g. [{ type: 'TRX' }] or TRC20 tokens. |
 
 ### sunswap_quote_exact_input
 
@@ -407,7 +407,7 @@ Remove liquidity from a SUNSWAP V2-style pool. If tokenA or tokenB is native TRX
 
 ### sunswap_v3_mint_position
 
-Mint a new SUNSWAP V3 concentrated liquidity position. Supports auto-compute: if fee is omitted, defaults to 3000; if tickLower/tickUpper are omitted, reads pool currentTick and sets ±50*tickSpacing; if only one of amount0Desired/amount1Desired is provided, calculates the other from V3 math.
+Mint a new SUNSWAP V3 concentrated liquidity position. Provide both desired amounts. The default fee is 3000 and the default tick range is ±50*tickSpacing around the current tick.
 
 - Risk: `write, destructive, open-world`
 
@@ -421,16 +421,16 @@ Mint a new SUNSWAP V3 concentrated liquidity position. Supports auto-compute: if
 | `fee` | no | Pool fee tier (e.g. 100, 500, 3000). Defaults to 3000 if omitted. |
 | `tickLower` | no | Lower tick. If omitted, auto-set to currentTick - 50*tickSpacing. |
 | `tickUpper` | no | Upper tick. If omitted, auto-set to currentTick + 50*tickSpacing. |
-| `amount0Desired` | no | Desired amount of token0 (raw units). If only one side is provided, the other is auto-calculated. |
-| `amount1Desired` | no | Desired amount of token1 (raw units). If only one side is provided, the other is auto-calculated. |
-| `amount0Min` | no | Minimum amount of token0. Defaults to 95% of a positive amount0Desired, rounded up. Required if that amount is auto-computed. |
-| `amount1Min` | no | Minimum amount of token1. Defaults to 95% of a positive amount1Desired, rounded up. Required if that amount is auto-computed. |
+| `amount0Desired` | yes | Desired token0 amount in raw units. |
+| `amount1Desired` | yes | Desired token1 amount in raw units. |
+| `amount0Min` | no | Minimum amount of token0. Defaults to 95% of a positive amount0Desired, rounded up. |
+| `amount1Min` | no | Minimum amount of token1. Defaults to 95% of a positive amount1Desired, rounded up. |
 | `recipient` | no | Recipient of the position NFT. Defaults to active wallet. |
 | `deadline` | no | Unix timestamp deadline. Defaults to now + 30 minutes. |
 
 ### sunswap_v3_increase_liquidity
 
-Increase liquidity of an existing SUNSWAP V3 position. If only one of amount0Desired/amount1Desired is provided along with token0/token1/fee, the other is auto-calculated. amountMin defaults to 5% slippage; deadline defaults to now + 30 min.
+Increase liquidity of an existing SUNSWAP V3 position. Provide both desired amounts. Each minimum defaults to 95% of its desired amount. The deadline defaults to now + 30 min.
 
 - Risk: `write, destructive, open-world`
 
@@ -440,15 +440,15 @@ Increase liquidity of an existing SUNSWAP V3 position. If only one of amount0Des
 | `positionManagerAddress` | yes | SUNSWAP V3 NonfungiblePositionManager contract address. |
 | `abi` | no | Optional position manager ABI. |
 | `tokenId` | yes | Token ID of the V3 position NFT. |
-| `token0` | no | Token0 address. Required for single-sided auto-compute and approval. |
-| `token1` | no | Token1 address. Required for single-sided auto-compute and approval. |
-| `fee` | no | Pool fee tier for pool lookup. Defaults to 3000. |
-| `tickLower` | no | Lower tick override. If omitted, reads from the existing on-chain position. |
-| `tickUpper` | no | Upper tick override. If omitted, reads from the existing on-chain position. |
-| `amount0Desired` | no | Desired additional amount of token0. Auto-computed if only amount1Desired is given. |
-| `amount1Desired` | no | Desired additional amount of token1. Auto-computed if only amount0Desired is given. |
-| `amount0Min` | no | Minimum additional token0. Defaults to 95% of a positive amount0Desired, rounded up. Required if that amount is auto-computed. |
-| `amount1Min` | no | Minimum additional token1. Defaults to 95% of a positive amount1Desired, rounded up. Required if that amount is auto-computed. |
+| `token0` | no | Token0 address. Supply for token approval. |
+| `token1` | no | Token1 address. Supply for token approval. |
+| `fee` | no | Accepted for compatibility. The existing position determines the fee tier. |
+| `tickLower` | no | Accepted for compatibility. The existing position determines the lower tick. |
+| `tickUpper` | no | Accepted for compatibility. The existing position determines the upper tick. |
+| `amount0Desired` | yes | Desired token0 amount in raw units. |
+| `amount1Desired` | yes | Desired token1 amount in raw units. |
+| `amount0Min` | no | Minimum additional token0. Defaults to 95% of a positive amount0Desired, rounded up. |
+| `amount1Min` | no | Minimum additional token1. Defaults to 95% of a positive amount1Desired, rounded up. |
 | `deadline` | no | Unix timestamp deadline. Defaults to now + 30 minutes. |
 
 ### sunswap_v3_decrease_liquidity
@@ -473,7 +473,7 @@ Decrease liquidity of an existing SUNSWAP V3 position. Provide both minimum rece
 
 ### sunswap_v4_mint_position
 
-Mint a new SUNSWAP V4 concentrated liquidity position. Uses Permit2 for token authorization. To initialize a missing pool, set createPoolIfNeeded to true and provide sqrtPriceX96. Supports auto-compute: if tickLower/tickUpper are omitted, defaults to ±100*tickSpacing from current tick; if only one amount is provided, calculates the other.
+Mint a new SUNSWAP V4 concentrated liquidity position. Uses Permit2 for token authorization. To initialize a missing pool, set createPoolIfNeeded to true and provide sqrtPriceX96. Provide both desired amounts. Slippage applies to each amount when calculating maximum spend. The default tick range is ±100*tickSpacing around the current tick.
 
 - Risk: `write, destructive, open-world`
 
@@ -485,8 +485,8 @@ Mint a new SUNSWAP V4 concentrated liquidity position. Uses Permit2 for token au
 | `fee` | no | Pool fee tier (100, 500, 3000, 10000). Defaults to 500. |
 | `tickLower` | no | Lower tick. If omitted, auto-set to currentTick - 100*tickSpacing. |
 | `tickUpper` | no | Upper tick. If omitted, auto-set to currentTick + 100*tickSpacing. |
-| `amount0Desired` | no | Desired amount of token0 (raw units). Auto-computed if only amount1 given. |
-| `amount1Desired` | no | Desired amount of token1 (raw units). Auto-computed if only amount0 given. |
+| `amount0Desired` | yes | Desired token0 amount in raw units. |
+| `amount1Desired` | yes | Desired token1 amount in raw units. |
 | `slippage` | no | Slippage as a fraction below 1 (0.005 = 0.5%, 0.05 = 5%). Values from 1 to below 100 are percentage points (1 = 1%, 5 = 5%). Defaults to 5%. |
 | `recipient` | no | Recipient of the position NFT. Defaults to active wallet. |
 | `deadline` | no | Unix timestamp deadline. Defaults to now + 30 minutes. |
@@ -495,7 +495,7 @@ Mint a new SUNSWAP V4 concentrated liquidity position. Uses Permit2 for token au
 
 ### sunswap_v4_increase_liquidity
 
-Increase liquidity of an existing SUNSWAP V4 position. Uses Permit2 for token authorization. Requires token0/token1 for proper authorization. If only one amount is provided, calculates the other from position tick range.
+Increase liquidity of an existing SUNSWAP V4 position. Uses Permit2 for token authorization. Requires token0/token1 for proper authorization. Provide both desired amounts. Slippage applies to each amount when calculating maximum spend.
 
 - Risk: `write, destructive, open-world`
 
@@ -506,8 +506,8 @@ Increase liquidity of an existing SUNSWAP V4 position. Uses Permit2 for token au
 | `token0` | yes | Token0 contract address (base58). Required for authorization. |
 | `token1` | yes | Token1 contract address (base58). Required for authorization. |
 | `fee` | no | Pool fee tier for lookup. Defaults to 500. |
-| `amount0Desired` | no | Desired additional amount of token0 (raw units). |
-| `amount1Desired` | no | Desired additional amount of token1 (raw units). |
+| `amount0Desired` | yes | Desired token0 amount in raw units. |
+| `amount1Desired` | yes | Desired token1 amount in raw units. |
 | `slippage` | no | Slippage as a fraction below 1 (0.005 = 0.5%, 0.05 = 5%). Values from 1 to below 100 are percentage points (1 = 1%, 5 = 5%). Defaults to 5%. |
 | `deadline` | no | Unix timestamp deadline. Defaults to now + 30 minutes. |
 
@@ -547,7 +547,7 @@ Collect accrued fees from an existing SUNSWAP V4 position. Uses CLOSE_CURRENCY t
 
 ### sunswap_swap
 
-Execute a token swap on SUN.IO via the Universal Router. Automatically finds the best route, handles Permit2 approval/signing, and broadcasts the transaction. Only requires tokenIn, tokenOut, and amountIn.
+Execute a token swap on SUN.IO via the Universal Router. Automatically finds the best route, handles Permit2 approval/signing, and broadcasts the transaction. SunKit 1.2.0 trusts the output token in the quote. Use sunswap_swap_exact_input when the output asset must be bound to an explicit route.
 
 - Risk: `write, destructive, open-world`
 

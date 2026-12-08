@@ -1,9 +1,3 @@
-import {
-  CancelledNotificationSchema,
-  isJSONRPCNotification,
-  isJSONRPCRequest,
-  type RequestId,
-} from '@modelcontextprotocol/sdk/types.js'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
@@ -28,6 +22,7 @@ import {
   verifyBearerAuthHeader,
 } from './utils/httpAuth'
 import { getCompatibleMcpPaths } from './utils/mcpPath'
+import { configureStatelessPost } from './utils/statelessHttp'
 import { openApiSchemaToZod } from './utils/openApiZod'
 
 const MCP_ALLOWED_HEADERS =
@@ -40,6 +35,7 @@ const HEALTHCHECK_PATH = '/healthz'
 const DEFAULT_SHUTDOWN_TIMEOUT_MS = 5000
 const MAX_CONCURRENT_HTTP_REQUESTS = 64
 const MAX_MCP_REQUEST_BODY_SIZE = 1024 * 1024
+const MAX_MCP_READ_RESPONSE_BYTES = 8 * 1024 * 1024
 const MAX_TOOL_INPUT_ELEMENTS = 10_000
 
 export interface RunningServer {
@@ -129,54 +125,6 @@ function writeJsonRpcError(res: ServerResponse, statusCode: number, message: str
       id: null,
     }),
   )
-}
-
-// A stateless JSON transport receives exactly one POST. Inspect cancellation notices
-// from that envelope before starting its tools: the SDK otherwise suppresses the
-// cancelled response while its JSON writer still waits for every batch member.
-function handleStatelessPost(
-  transport: StreamableHTTPServerTransport,
-  req: IncomingMessage,
-  res: ServerResponse,
-) {
-  const dispatch = transport.onmessage
-  const cancelled = new Set<RequestId>()
-  const requestIds = new Set<RequestId>()
-  const duplicateIds = new Set<RequestId>()
-  transport.onmessage = (message, extra) => {
-    if (isJSONRPCNotification(message) && message.method === 'notifications/cancelled') {
-      const notice = CancelledNotificationSchema.safeParse(message)
-      if (notice.success && notice.data.params.requestId !== undefined)
-        cancelled.add(notice.data.params.requestId)
-      return
-    }
-    if (isJSONRPCRequest(message)) {
-      if (requestIds.has(message.id)) {
-        duplicateIds.add(message.id)
-        return
-      }
-      requestIds.add(message.id)
-      queueMicrotask(() => {
-        const duplicate = duplicateIds.has(message.id)
-        if (duplicate || (message.method !== 'initialize' && cancelled.has(message.id))) {
-          void transport
-            .send({
-              jsonrpc: '2.0',
-              id: message.id,
-              error: duplicate
-                ? { code: -32600, message: 'Duplicate request ID in batch' }
-                : { code: -32000, message: 'Request cancelled' },
-            })
-            .catch((error: Error) => transport.onerror?.(error))
-        } else {
-          dispatch?.(message, extra)
-        }
-      })
-    } else {
-      dispatch?.(message, extra)
-    }
-  }
-  return transport.handleRequest(req, res)
 }
 
 function closeHttpServer(httpServer: Server): Promise<void> {
@@ -473,6 +421,7 @@ export async function startServer(customConfig?: AppConfig): Promise<RunningServ
 
     const mapped = mapOpenApiToMcpTools(openapiSpec, {
       targetApiBaseUrl: specCfg.targetApiBaseUrl,
+      publicOnly: specCfg.publicOnly,
       requestTimeoutMs: specCfg.requestTimeoutMs,
       customHeaders: specCfg.customHeaders,
       disableXMcp: specCfg.disableXMcp,
@@ -569,6 +518,11 @@ export async function startServer(customConfig?: AppConfig): Promise<RunningServ
       hasWriteTools: compiledRegistry.hasWriteTools,
     })
 
+    const writeToolNames = new Set(
+      compiledRegistry.tools
+        .filter((tool) => tool.protocolAnnotations?.readOnlyHint !== true)
+        .map((tool) => tool.name),
+    )
     const compatibleMcpPaths = getCompatibleMcpPaths(activeConfig.mcpPath)
     const inFlightRequests = new Set<Promise<void>>()
     let shuttingDown = false
@@ -665,7 +619,8 @@ export async function startServer(customConfig?: AppConfig): Promise<RunningServ
 
           try {
             await server.connect(transport)
-            await handleStatelessPost(transport, req, res)
+            configureStatelessPost(transport, writeToolNames, MAX_MCP_READ_RESPONSE_BYTES)
+            await transport.handleRequest(req, res)
           } finally {
             await server.close().catch(() => {
               console.error('Failed to close per-request MCP server')

@@ -31,6 +31,8 @@ export interface SpecConfig {
   projectRoot?: string
   overlayPaths: string[]
   targetApiBaseUrl?: string
+  /** Require public DNS/IP checks for tool requests to a project-selected target. */
+  publicOnly?: boolean
   requestTimeoutMs: number
   fetchTimeoutMs?: number
   fetchMaxBytes?: number
@@ -157,16 +159,52 @@ function parseStringMap(input: unknown, field: string): Record<string, string> {
   return Object.fromEntries(Object.entries(value))
 }
 
-function loadJsonConfig(configPath: string, optional = false): Record<string, any> | undefined {
+const MAX_PROJECT_CONFIG_BYTES = 1024 * 1024
+
+function readProjectConfig(configPath: string, entry: fs.Stats): string {
+  if (!entry.isFile()) throw new Error('Expected a regular project configuration file')
+  const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants
+  const fd = fs.openSync(configPath, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
   try {
-    fs.lstatSync(configPath)
+    const stat = fs.fstatSync(fd)
+    if (!stat.isFile() || stat.dev !== entry.dev || stat.ino !== entry.ino)
+      throw new Error('Project configuration file changed during open')
+    if (stat.size > MAX_PROJECT_CONFIG_BYTES)
+      throw new Error('Project configuration file too large')
+
+    // Read at most one byte past the limit even if the file grows after fstat.
+    const buffer = Buffer.allocUnsafe(MAX_PROJECT_CONFIG_BYTES + 1)
+    let length = 0
+    while (length < buffer.length) {
+      const count = fs.readSync(fd, buffer, length, buffer.length - length, null)
+      if (count === 0) return buffer.toString('utf8', 0, length)
+      length += count
+    }
+    throw new Error('Project configuration file too large')
+  } finally {
+    fs.closeSync(fd)
+  }
+}
+
+function loadJsonConfig(
+  configPath: string,
+  source: 'selected' | 'project' | 'bundled' = 'selected',
+): Record<string, any> | undefined {
+  let entry: fs.Stats
+  try {
+    entry = fs.lstatSync(configPath)
   } catch (error) {
-    if (optional && (error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+    if (source !== 'selected' && (error as NodeJS.ErrnoException).code === 'ENOENT')
+      return undefined
     throw new Error(`Cannot access configuration file: ${configPath}`)
   }
   let parsed: unknown
   try {
-    parsed = JSON.parse(fs.readFileSync(configPath, 'utf8'))
+    const text =
+      source === 'project'
+        ? readProjectConfig(configPath, entry)
+        : fs.readFileSync(configPath, 'utf8')
+    parsed = JSON.parse(text)
   } catch {
     throw new Error(`Cannot read or parse configuration file: ${configPath}`)
   }
@@ -342,6 +380,8 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
   let jsonConfig: Record<string, any> = {}
   let loadedConfigPath: string | null = null
   const bundledPackageDirectory = getPackageDirectory()
+  const bundledConfigPath =
+    bundledPackageDirectory && path.resolve(bundledPackageDirectory, 'config.json')
 
   const selectedFile = argv.config ?? env.CONFIG_FILE
   if (selectedFile !== undefined) {
@@ -349,7 +389,10 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
     jsonConfig = loadJsonConfig(loadedConfigPath)!
   } else {
     for (const configPath of getConfigPaths(cwd, bundledPackageDirectory)) {
-      const candidate = loadJsonConfig(configPath, true)
+      const candidate = loadJsonConfig(
+        configPath,
+        configPath === bundledConfigPath ? 'bundled' : 'project',
+      )
       if (candidate !== undefined) {
         jsonConfig = candidate
         loadedConfigPath = configPath
@@ -358,11 +401,7 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
     }
   }
 
-  const isBundledConfig = Boolean(
-    bundledPackageDirectory &&
-    loadedConfigPath &&
-    path.resolve(loadedConfigPath) === path.resolve(bundledPackageDirectory, 'config.json'),
-  )
+  const isBundledConfig = Boolean(loadedConfigPath && loadedConfigPath === bundledConfigPath)
   const configBaseDirectory = loadedConfigPath ? path.dirname(loadedConfigPath) : cwd
 
   const envValues = {
@@ -542,6 +581,7 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
   }
 
   const discoveredProject = Boolean(loadedConfigPath && !selectedFile && !isBundledConfig)
+  const publicOnly = discoveredProject && !explicitCliOrEnvTargetUrl
   if (discoveredProject && transport === 'streamable-http') {
     throw new Error('Select a trusted project config with --config or CONFIG_FILE to enable HTTP.')
   }
@@ -613,7 +653,7 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
               )
         const entryTarget = optionalTargetUrl(specEntry.targetUrl, 'specs[].targetUrl')
         const resolvedTargetApiBaseUrl =
-          allowGlobalCliOrEnvOverride && explicitCliOrEnvTargetUrl
+          (discoveredProject || allowGlobalCliOrEnvOverride) && explicitCliOrEnvTargetUrl
             ? explicitCliOrEnvTargetUrl
             : (entryTarget ?? targetUrl)
         const specTimeoutMs = parsePositiveInteger(specEntry.timeout, 'specs[].timeout')
@@ -643,6 +683,7 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
           projectRoot,
           overlayPaths: resolvePathList(selectedOverlays.value, selectedOverlays.baseDirectory),
           targetApiBaseUrl: resolvedTargetApiBaseUrl,
+          publicOnly,
           requestTimeoutMs: resolvedTimeoutMs,
           ...fetchConfig,
           customHeaders: {
@@ -664,6 +705,7 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
           projectRoot,
           overlayPaths: resolvePathList(overlays, overlaysBaseDirectory),
           targetApiBaseUrl: targetUrl,
+          publicOnly,
           requestTimeoutMs,
           ...fetchConfig,
           customHeaders,

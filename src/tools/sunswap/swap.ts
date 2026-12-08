@@ -80,7 +80,7 @@ export function createSimpleSwapTool({ kit }: SunswapToolsDeps) {
   return defineSunswapTool({
     name: 'sunswap_swap',
     description:
-      'Execute a token swap on SUN.IO via the Universal Router. Automatically finds the best route, handles Permit2 approval/signing, and broadcasts the transaction. Only requires tokenIn, tokenOut, and amountIn.',
+      'Execute a token swap on SUN.IO via the Universal Router. Automatically finds the best route, handles Permit2 approval/signing, and broadcasts the transaction. SunKit 1.2.0 trusts the output token in the quote. Use sunswap_swap_exact_input when the output asset must be bound to an explicit route.',
     inputSchema: {
       tokenIn: z
         .string()

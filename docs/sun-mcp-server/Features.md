@@ -17,7 +17,7 @@ Auto-generated from the SUN.IO OpenAPI spec:
 ### Wallet & Balances
 
 - `sunswap_get_wallet_address` — active TRON wallet address
-- `sunswap_get_balances` — TRX and TRC20 balances
+- `sunswap_get_balances` — TRX and TRC20 balances. Supply up to 16 entries per call. Duplicate assets share one lookup. After 30 seconds the tool stops starting lookups; a pending RPC still uses the provider timeout.
 
 ### Pricing & Quoting
 
@@ -43,14 +43,14 @@ Auto-generated from the SUN.IO OpenAPI spec:
 
 ### V3 Liquidity
 
-All V3 tools feature intelligent auto-compute:
+V3 position tools accept the following parameters.
 
 | Parameter | Mint | Increase | Decrease |
 |-----------|------|----------|----------|
 | `fee` | Default 3000 | Default 3000 | Default 3000 |
 | `tickLower`/`tickUpper` | Auto: currentTick ± 50×tickSpacing | From position | N/A |
-| Single-sided input | Auto-compute other side via V3 math | Same (needs token0/token1/fee) | N/A |
-| `amountMin` | 95% of each supplied positive amount, rounded up. Supply the minimum for an auto-computed side. | Same | Both minimums required in pool token order |
+| Desired amounts | Both amounts required and positive | Both amounts required and positive | N/A |
+| `amountMin` | 95% of each supplied positive amount, rounded up. | Same | Both minimums required in pool token order |
 | `recipient` | Default: wallet | N/A | N/A |
 | `deadline` | Default: now + 30 min | Same | Same |
 

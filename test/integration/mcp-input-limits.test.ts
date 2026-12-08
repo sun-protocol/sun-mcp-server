@@ -2,7 +2,9 @@ import http from 'http'
 import type { AddressInfo } from 'net'
 import { startServer, type RunningServer } from '../../src/server'
 
-const getBalances = jest.fn(async () => ({ balances: [] }))
+const ownerAddress = 'TNUC9Qb1rRpS5CbWLmNMxXBjyFoydXjWFR'
+const balances = [{ address: ownerAddress, type: 'TRX', balance: '100' }]
+const getBalances = jest.fn(async () => balances)
 
 jest.mock('../../src/wallet', () => ({
   initWallet: jest.fn(async () => undefined),
@@ -95,7 +97,7 @@ describe('MCP HTTP tool access and input limits', () => {
       jsonrpc: '2.0',
       id: 1,
       method: 'tools/call',
-      params: { name: 'sunswap_get_balances', arguments: { tokens } },
+      params: { name: 'sunswap_get_balances', arguments: { ownerAddress, tokens } },
     }
   }
 
@@ -188,6 +190,41 @@ describe('MCP HTTP tool access and input limits', () => {
     expect(getBalances).toHaveBeenCalledTimes(1)
   })
 
+  it('rejects repeated discovery before dispatching any batch member', async () => {
+    const list = { jsonrpc: '2.0', method: 'tools/list' }
+    const response = await post([
+      balanceCall([{ type: 'TRX' }]),
+      { ...list, id: 2 },
+      { ...list, id: 3 },
+    ])
+    const messages = await response.json()
+    expect(messages.map((message: { id: number }) => message.id)).toEqual([1, 2, 3])
+    for (const message of messages) expect(message.error).toMatchObject({ code: -32600 })
+    expect(getBalances).not.toHaveBeenCalled()
+  })
+
+  it('rejects a batch with more than four tool calls before dispatch', async () => {
+    const call = balanceCall([{ type: 'TRX' }])
+    const response = await post(Array.from({ length: 5 }, (_, id) => ({ ...call, id })))
+    const messages = await response.json()
+    expect(messages).toHaveLength(5)
+    for (const message of messages) expect(message.error).toMatchObject({ code: -32600 })
+    expect(getBalances).not.toHaveBeenCalled()
+  })
+
+  it('serves discovery and a read in one batch when an extra discovery was cancelled', async () => {
+    const response = await post([
+      balanceCall([{ type: 'TRX' }]),
+      { jsonrpc: '2.0', id: 2, method: 'tools/list' },
+      { jsonrpc: '2.0', id: 3, method: 'tools/list' },
+      { jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 3 } },
+    ])
+    const [read, list, cancelled] = await response.json()
+    expect(JSON.parse(read.result.content[0].text)).toEqual(balances)
+    expect(list.result.tools).toContainEqual(expect.objectContaining({ name: 'getPrice' }))
+    expect(cancelled).toMatchObject({ id: 3, error: { code: -32000 } })
+  })
+
   it('holds the shared tool budget until active batch members settle', async () => {
     let release!: () => void
     let ready!: () => void
@@ -200,10 +237,14 @@ describe('MCP HTTP tool access and input limits', () => {
     getBalances.mockImplementation(async () => {
       if (getBalances.mock.calls.length === 64) ready()
       await pending
-      return { balances: [] }
+      return balances
     })
     const call = balanceCall([{ type: 'TRX' }])
-    const batch = post(Array.from({ length: 64 }, (_, id) => ({ ...call, id })))
+    const batches = Promise.all(
+      Array.from({ length: 16 }, () =>
+        post(Array.from({ length: 4 }, (_, id) => ({ ...call, id }))),
+      ),
+    )
     try {
       await started
       const busy = await (await post(call)).json()
@@ -211,8 +252,8 @@ describe('MCP HTTP tool access and input limits', () => {
       expect(getBalances).toHaveBeenCalledTimes(64)
     } finally {
       release()
-      await batch
-      getBalances.mockResolvedValue({ balances: [] })
+      await batches
+      getBalances.mockResolvedValue(balances)
     }
     expect((await (await post(call)).json()).result.isError).not.toBe(true)
   })
@@ -243,7 +284,7 @@ describe('MCP HTTP tool access and input limits', () => {
       result: { isError?: boolean; content: { text: string }[] }
     }
     expect(message.result.isError).not.toBe(true)
-    expect(JSON.parse(message.result.content[0].text)).toEqual({ balances: [] })
+    expect(JSON.parse(message.result.content[0].text)).toEqual(balances)
     expect(getBalances).toHaveBeenCalledTimes(1)
     const list = await post({ jsonrpc: '2.0', id: 2, method: 'tools/list' })
     const tools = (await list.json()) as {

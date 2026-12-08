@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import {
   defineSunswapTool,
+  positionAmounts,
   optionalDeadlineParam,
   optionalUnsignedIntParam,
   optionalV4SlippageParam,
@@ -11,12 +12,37 @@ import {
 } from './shared'
 import { abiAddress, resolveAndValidateOptionalRecipient } from './swapValidation'
 
+function fundedPositionSlippage(input: {
+  token0: string
+  token1: string
+  amount0Desired: string
+  amount1Desired: string
+  slippage?: number
+}) {
+  const { amount0Desired, amount1Desired } = positionAmounts.parse(input)
+  const percent = v4SlippagePercent(input.slippage)
+  // SunKit encodes token maxima as uint128, but converts the native call value to Number.
+  const bps = BigInt(Math.floor((100 + percent) * 100))
+  const tokens = [abiAddress(input.token0), abiAddress(input.token1)]
+  if (tokens[0] === tokens[1]) throw new Error('Liquidity requires two different tokens.')
+  for (const [i, amount] of [amount0Desired, amount1Desired].entries()) {
+    const limit =
+      tokens[i] === '0x0000000000000000000000000000000000000000'
+        ? BigInt(Number.MAX_SAFE_INTEGER)
+        : (1n << 128n) - 1n
+    if ((BigInt(amount) * bps) / 10000n > limit) {
+      throw new Error(`Token${i} amount including slippage exceeds the supported range.`)
+    }
+  }
+  return percent
+}
+
 export function createV4Tools({ kit }: SunswapToolsDeps) {
   return [
     defineSunswapTool({
       name: 'sunswap_v4_mint_position',
       description:
-        'Mint a new SUNSWAP V4 concentrated liquidity position. Uses Permit2 for token authorization. To initialize a missing pool, set createPoolIfNeeded to true and provide sqrtPriceX96. Supports auto-compute: if tickLower/tickUpper are omitted, defaults to ±100*tickSpacing from current tick; if only one amount is provided, calculates the other.',
+        'Mint a new SUNSWAP V4 concentrated liquidity position. Uses Permit2 for token authorization. To initialize a missing pool, set createPoolIfNeeded to true and provide sqrtPriceX96. Provide both desired amounts. Slippage applies to each amount when calculating maximum spend. The default tick range is ±100*tickSpacing around the current tick.',
       inputSchema: {
         network: v4NetworkParam(),
         token0: z.string().describe('Token0 contract address (base58).'),
@@ -36,14 +62,7 @@ export function createV4Tools({ kit }: SunswapToolsDeps) {
           .int()
           .optional()
           .describe('Upper tick. If omitted, auto-set to currentTick + 100*tickSpacing.'),
-        amount0Desired: z
-          .string()
-          .optional()
-          .describe('Desired amount of token0 (raw units). Auto-computed if only amount1 given.'),
-        amount1Desired: z
-          .string()
-          .optional()
-          .describe('Desired amount of token1 (raw units). Auto-computed if only amount0 given.'),
+        ...positionAmounts.shape,
         slippage: optionalV4SlippageParam(),
         recipient: z
           .string()
@@ -75,11 +94,12 @@ export function createV4Tools({ kit }: SunswapToolsDeps) {
         ) {
           throw new Error('tickLower must be strictly less than tickUpper.')
         }
+        const slippage = fundedPositionSlippage(input)
         const recipient = await resolveAndValidateOptionalRecipient(kit.wallet, input.recipient)
         return kit.mintPositionV4({
           ...input,
           recipient,
-          slippage: v4SlippagePercent(input.slippage),
+          slippage,
         })
       },
     }),
@@ -87,7 +107,7 @@ export function createV4Tools({ kit }: SunswapToolsDeps) {
     defineSunswapTool({
       name: 'sunswap_v4_increase_liquidity',
       description:
-        'Increase liquidity of an existing SUNSWAP V4 position. Uses Permit2 for token authorization. Requires token0/token1 for proper authorization. If only one amount is provided, calculates the other from position tick range.',
+        'Increase liquidity of an existing SUNSWAP V4 position. Uses Permit2 for token authorization. Requires token0/token1 for proper authorization. Provide both desired amounts. Slippage applies to each amount when calculating maximum spend.',
       inputSchema: {
         network: v4NetworkParam(),
         tokenId: z.string().describe('Token ID of the V4 position NFT.'),
@@ -98,21 +118,15 @@ export function createV4Tools({ kit }: SunswapToolsDeps) {
           .string()
           .describe('Token1 contract address (base58). Required for authorization.'),
         fee: z.number().int().optional().describe('Pool fee tier for lookup. Defaults to 500.'),
-        amount0Desired: z
-          .string()
-          .optional()
-          .describe('Desired additional amount of token0 (raw units).'),
-        amount1Desired: z
-          .string()
-          .optional()
-          .describe('Desired additional amount of token1 (raw units).'),
+        ...positionAmounts.shape,
         slippage: optionalV4SlippageParam(),
         deadline: optionalDeadlineParam(),
       },
       annotations: WRITE_ANNOTATIONS('SUNSwap V4 Increase Liquidity'),
       errorPrefix: 'Error increasing V4 liquidity',
-      execute: async (input) =>
-        kit.increaseLiquidityV4({ ...input, slippage: v4SlippagePercent(input.slippage) }),
+      execute: async (input) => {
+        return kit.increaseLiquidityV4({ ...input, slippage: fundedPositionSlippage(input) })
+      },
     }),
 
     defineSunswapTool({

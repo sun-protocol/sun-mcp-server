@@ -19,6 +19,8 @@ Default sample configuration in `config.json`:
 Relative OpenAPI specification and overlay paths are resolved from the directory containing
 the selected configuration file. With an automatically discovered project configuration, local specs, external file references and overlays must resolve inside that directory. For HTTP, select the trusted project configuration with `--config` or `CONFIG_FILE`.
 
+An automatically discovered project configuration must be a regular file of at most 1 MiB. To use a symlinked configuration, select it explicitly. Upstreams declared by an OpenAPI document or a discovered project are limited to public addresses. For a private API, set the target in the launcher or in an explicitly selected configuration. A launcher target applies to every spec in an automatically discovered project.
+
 In a spec entry, `"whitelist": []` disables all operations from that spec. Omit the field to inherit the global filter. A `null` target URL uses the inherited target or the OpenAPI server URL.
 
 Deny rules take precedence when the filters overlap. Replacing the bundled specification also drops its default target. When `SECURITY_SCHEME_NAME` is configured, `API_KEY` is scoped to that security scheme; global credentials apply to the configured origin.
@@ -51,13 +53,15 @@ Inject `MCP_AUTH_TOKEN`, `API_KEY`, `SECURITY_CREDENTIALS`, and `CUSTOM_HEADERS`
 
 Each OpenAPI spec can load up to 32 remote documents, with up to 4 reads in flight. The remote root, external references, and overlays share an 8 MiB decoded-body limit and a 30-second deadline starting at the first remote read. If a per-document byte limit or timeout exceeds the corresponding graph limit, the graph uses that larger value.
 
+Tool input schemas must be acyclic and may be nested up to 64 levels. Registration rejects schemas that exceed the expansion budget or use a pattern outside the supported linear-time subset, including lookarounds and backreferences. For auto-discovered projects and specs that load remote documents, overlay evaluation has a five-second budget per spec, with up to 128 actions per overlay and 2,048 matches per action.
+
 Streamable HTTP enforces Bearer authentication by default (`MCP_AUTH_TOKEN`) using constant-time token digests, and validates loopback `Host` headers when bound to `127.0.0.1` / `localhost` / `::1` to prevent DNS rebinding. Unauthenticated HTTP startup is permitted only when `MCP_ALLOW_UNAUTHENTICATED_HTTP=true` is explicitly set **and** no wallet, outbound API credentials, or write tools are active. Without a wallet, wallet-dependent built-in tools are omitted. Custom OpenAPI operations can still include writes in stdio or authenticated HTTP. Set `MCP_READ_ONLY=true` to skip wallet initialization and register only GET, HEAD and OPTIONS operations from custom specs.
 
 Anonymous HTTP requires an explicit public upstream target with a root base path, such as `https://api.example.com`. A custom TRON RPC requires authenticated HTTP. Each server admits up to 64 concurrent HTTP MCP requests and returns HTTP 503 when all slots are occupied (while keeping `/healthz` responsive).
 
 Across those requests, up to 64 tool calls can run at once. Each call holds its slot until its handler finishes, including when the client disconnects. Requests restricted to public destinations connect directly and validate the resolved addresses at connection time. Deployments using an outbound proxy need direct egress for those requests.
 
-HTTP MCP requests are limited to 1 MiB, including chunked bodies, and batches to 100 messages. Tool arguments are limited to 10,000 array elements and object keys in total before schema validation, on both HTTP and stdio. Split larger requests into smaller calls. OpenAPI overlay merges reject `__proto__` keys in either the base document or the overlay.
+HTTP MCP requests are limited to 1 MiB, including chunked bodies. A batch may contain up to 100 protocol messages, including up to four read tool calls and one `tools/list` request. Send each write call in its own POST to receive its full receipt. Read responses share an 8 MiB JSON budget per POST. If a read exceeds the budget, its response includes the request ID and an error. Narrow that read or send it separately. Tool arguments are limited to 10,000 array elements and object keys in total before schema validation, on both HTTP and stdio. Split larger requests into smaller calls. OpenAPI overlay merges reject `__proto__` keys in either the base document or the overlay.
 
 Browser preflight accepts the MCP protocol headers plus `Authorization`. Unknown requested
 headers are rejected. Cookie credentials are not supported, and the server never emits

@@ -1,4 +1,4 @@
-import { OverlayApplier } from '../src/overlay-applier'
+import { applyBoundedOverlay, OverlayApplier } from '../src/overlay-applier'
 
 describe('OverlayApplier parsing', () => {
   let applier: OverlayApplier
@@ -141,4 +141,41 @@ it('aborts failed overlay actions while preserving legal zero matches', () => {
     )
   expect(() => apply('$.paths[?(@.visible ===)]')).toThrow()
   expect(apply('$.missing')).toEqual({ paths: [{ visible: true }] })
+})
+
+describe('bounded overlay application', () => {
+  const target = { items: [{ name: 'old' }, { name: 'new' }] }
+  const overlay = {
+    overlay: '1.0.0',
+    info: { title: 'Test', version: '1' },
+    actions: [{ target: "$.items[?(@.name=='old')]", update: { name: 'updated' } }],
+  }
+
+  it('preserves JSONPath filters and the original document across isolates', async () => {
+    await expect(applyBoundedOverlay(target, overlay, 5000)).resolves.toEqual({
+      items: [{ name: 'updated' }, { name: 'new' }],
+    })
+    expect(target.items[0].name).toBe('old')
+  })
+
+  it('rejects excess actions before starting the worker and terminates at its deadline', async () => {
+    const actions = Array(129).fill(overlay.actions[0])
+    await expect(applyBoundedOverlay(target, { ...overlay, actions }, 5000)).rejects.toThrow(
+      /action limit/,
+    )
+    await expect(applyBoundedOverlay(target, overlay, 1)).rejects.toThrow(/time limit/)
+  })
+
+  it('charges each selected node before merging with a bounded work allowance', () => {
+    const doc = { items: [{ a: 'a' }, { b: 'b' }] }
+    const update = { ...overlay, actions: [{ target: '$.items[*]', update: { ok: true } }] }
+    const applier = new OverlayApplier()
+    expect(() => applier.apply(doc, update, 200)).toThrow(/expansion limit/)
+    expect(applier.apply(doc, update, 2048)).toEqual({
+      items: [
+        { a: 'a', ok: true },
+        { b: 'b', ok: true },
+      ],
+    })
+  })
 })

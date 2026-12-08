@@ -1,5 +1,7 @@
 import type { OpenAPIV3 } from 'openapi-types'
 import { z } from 'zod'
+import { compileOpenApiPattern } from './openApiPattern'
+import { documentWork } from './documentWork'
 
 function isSchemaObject(
   value: OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject | boolean | undefined,
@@ -41,18 +43,26 @@ function stripMetadataKeys(source: Record<string, unknown>): Record<string, unkn
   return cleaned
 }
 
-function compileComposition(schema: OpenAPIV3.SchemaObject): z.ZodTypeAny {
+type SchemaCompiler = (schema: OpenAPIV3.SchemaObject) => z.ZodTypeAny
+
+function compileComposition(
+  schema: OpenAPIV3.SchemaObject,
+  compileSchema: SchemaCompiler,
+): z.ZodTypeAny {
   const { allOf, oneOf, anyOf, enum: allowed, ...rawSiblings } = schema
   const siblings = stripMetadataKeys(rawSiblings as Record<string, unknown>)
   const compile = (variants?: (OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject)[]) =>
-    (variants ?? []).filter(isSchemaObject).map((item) => openApiSchemaToZod(item))
+    (variants ?? []).filter(isSchemaObject).map((item) => compileSchema(item))
 
+  if ([allOf, anyOf, oneOf].some((variants) => variants && variants.length > 64)) {
+    throw new Error('OpenAPI input schema composition limit exceeded')
+  }
   const parts = compile(allOf)
   if (oneOf?.length) parts.push(buildUnionSchema(compile(oneOf), true))
   if (anyOf?.length) parts.push(buildUnionSchema(compile(anyOf), false))
 
   if (allowed) {
-    parts.push(openApiSchemaToZod({ enum: allowed }))
+    parts.push(compileSchema({ enum: allowed }))
   }
 
   const hasObjectSiblings =
@@ -79,7 +89,7 @@ function compileComposition(schema: OpenAPIV3.SchemaObject): z.ZodTypeAny {
     'format' in siblings
 
   if (siblings.type) {
-    parts.push(openApiSchemaToZod(siblings as OpenAPIV3.SchemaObject))
+    parts.push(compileSchema(siblings as OpenAPIV3.SchemaObject))
   } else {
     // A keyword such as "required" constrains objects and accepts every other JSON type.
     // Express both branches in Zod so the published JSON Schema matches validation.
@@ -91,7 +101,7 @@ function compileComposition(schema: OpenAPIV3.SchemaObject): z.ZodTypeAny {
     }
     for (const [type, present] of Object.entries(applicable)) {
       if (!present) continue
-      const matching = openApiSchemaToZod({ ...siblings, type } as OpenAPIV3.SchemaObject)
+      const matching = compileSchema({ ...siblings, type } as OpenAPIV3.SchemaObject)
       const otherTypes = z
         .any()
         .refine((value) => {
@@ -113,13 +123,43 @@ function compileComposition(schema: OpenAPIV3.SchemaObject): z.ZodTypeAny {
  * preserving constraints, enums, composite schemas, nested objects/arrays, and JSON Schema metadata.
  */
 export function openApiSchemaToZod(
-  openApiSchema?: OpenAPIV3.SchemaObject,
+  schema?: OpenAPIV3.SchemaObject,
   extraMeta?: Record<string, unknown>,
 ): z.ZodTypeAny {
-  if (!openApiSchema) {
-    return extraMeta && Object.keys(extraMeta).length > 0 ? z.string().meta(extraMeta) : z.string()
-  }
+  return createOpenApiSchemaCompiler()(schema, extraMeta)
+}
 
+/** One compiler per mapped document bounds total work across operations sharing input models. */
+export function createOpenApiSchemaCompiler() {
+  let catalogRemaining = 32 * 1024 * 1024
+  return (schema?: OpenAPIV3.SchemaObject, extraMeta?: Record<string, unknown>): z.ZodTypeAny => {
+    let remaining = Math.min(catalogRemaining, 1024 * 1024)
+    function consume(cost: number) {
+      remaining -= cost
+      catalogRemaining -= cost
+      if (remaining < 0) throw new Error('OpenAPI input schema expansion limit exceeded')
+    }
+    function charge(value: unknown) {
+      consume(documentWork(value, remaining, 'OpenAPI input schema'))
+    }
+    if (extraMeta) charge(extraMeta)
+    if (!schema) return extraMeta ? z.string().meta(extraMeta) : z.string()
+    charge(schema)
+    function compile(item: OpenAPIV3.SchemaObject, meta?: Record<string, unknown>): z.ZodTypeAny {
+      consume(256)
+      return compileNode(item, compile, consume, charge, meta)
+    }
+    return compile(schema, extraMeta)
+  }
+}
+
+function compileNode(
+  openApiSchema: OpenAPIV3.SchemaObject,
+  compileSchema: SchemaCompiler,
+  consume: (cost: number) => void,
+  charge: (value: unknown) => void,
+  extraMeta?: Record<string, unknown>,
+): z.ZodTypeAny {
   const hasRawEnum = Array.isArray(openApiSchema.enum) && openApiSchema.enum.length > 0
   const enumIncludesNull = hasRawEnum && openApiSchema.enum!.includes(null)
   const nonNullEnum = hasRawEnum ? openApiSchema.enum!.filter((item) => item !== null) : []
@@ -130,7 +170,7 @@ export function openApiSchemaToZod(
   let enumHandledDirectly = false
 
   if (openApiSchema.allOf?.length || openApiSchema.oneOf?.length || openApiSchema.anyOf?.length) {
-    zodSchema = compileComposition(openApiSchema)
+    zodSchema = compileComposition(openApiSchema, compileSchema)
     enumHandledDirectly = true
   } else if (!openApiSchema.type && hasRawEnum && !isPureStringEnum) {
     enumHandledDirectly = true
@@ -181,7 +221,7 @@ export function openApiSchemaToZod(
 
       case 'array': {
         const rawItems = 'items' in openApiSchema ? openApiSchema.items : undefined
-        const itemSchema = isSchemaObject(rawItems) ? openApiSchemaToZod(rawItems) : z.any()
+        const itemSchema = isSchemaObject(rawItems) ? compileSchema(rawItems) : z.any()
         let arr = z.array(itemSchema)
         if (typeof openApiSchema.minItems === 'number') arr = arr.min(openApiSchema.minItems)
         if (typeof openApiSchema.maxItems === 'number') arr = arr.max(openApiSchema.maxItems)
@@ -200,18 +240,20 @@ export function openApiSchemaToZod(
         if (openApiSchema.properties) {
           for (const [propName, rawProp] of Object.entries(openApiSchema.properties)) {
             if (!isSchemaObject(rawProp)) continue
-            const propZod = openApiSchemaToZod(rawProp)
+            const propZod = compileSchema(rawProp)
             shape[propName] = requiredSet.has(propName) ? propZod : propZod.optional()
           }
         }
         const additional = openApiSchema.additionalProperties
         for (const name of requiredSet) {
           if (name in shape) continue
+          // Each unlisted required name publishes another copy of the catch-all schema.
+          if (isSchemaObject(additional)) charge(additional)
           shape[name] =
             additional === false
               ? z.never()
               : isSchemaObject(additional)
-                ? openApiSchemaToZod(additional)
+                ? compileSchema(additional)
                 : z.unknown().nonoptional()
         }
         const obj = z.object(shape)
@@ -219,7 +261,7 @@ export function openApiSchemaToZod(
           additional === false
             ? obj.strict()
             : isSchemaObject(additional)
-              ? obj.catchall(openApiSchemaToZod(additional))
+              ? obj.catchall(compileSchema(additional))
               : obj.passthrough()
         zodSchema = objectSchema
         if (
@@ -249,13 +291,6 @@ export function openApiSchemaToZod(
           let str = z.string()
           if (typeof openApiSchema.minLength === 'number') str = str.min(openApiSchema.minLength)
           if (typeof openApiSchema.maxLength === 'number') str = str.max(openApiSchema.maxLength)
-          if (openApiSchema.pattern) {
-            try {
-              str = str.regex(new RegExp(openApiSchema.pattern))
-            } catch {
-              // ignore invalid upstream regex pattern
-            }
-          }
           if (openApiSchema.format === 'email') {
             str = str.email()
           } else if (openApiSchema.format === 'date-time') {
@@ -270,6 +305,18 @@ export function openApiSchemaToZod(
     }
   }
 
+  if (
+    openApiSchema.pattern !== undefined &&
+    !openApiSchema.allOf?.length &&
+    !openApiSchema.oneOf?.length &&
+    !openApiSchema.anyOf?.length
+  ) {
+    const pattern = compileOpenApiPattern(openApiSchema.pattern, consume)
+    zodSchema = zodSchema.refine((value) => typeof value !== 'string' || pattern.test(value), {
+      message: 'string does not match the OpenAPI pattern',
+    })
+  }
+
   if (hasRawEnum && !enumHandledDirectly && nonNullEnum.length > 0) {
     zodSchema = zodSchema.refine((val) => nonNullEnum.includes(val), {
       message: `must be one of: ${nonNullEnum.join(', ')}`,
@@ -281,6 +328,7 @@ export function openApiSchemaToZod(
   }
 
   const meta: Record<string, unknown> = {
+    ...(openApiSchema.pattern !== undefined ? { pattern: openApiSchema.pattern } : {}),
     ...extractExtensions(openApiSchema as Record<string, unknown>),
     ...(openApiSchema.format ? { format: openApiSchema.format } : {}),
     ...(openApiSchema.default !== undefined ? { default: openApiSchema.default } : {}),

@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { openApiSchemaToZod } from '../../src/utils/openApiZod'
+import { createOpenApiSchemaCompiler, openApiSchemaToZod } from '../../src/utils/openApiZod'
 
 describe('openApiSchemaToZod', () => {
   it('validates typeless numeric and nullable enums without deadlocking on string type', () => {
@@ -124,4 +124,48 @@ describe.each(['oneOf', 'anyOf', 'allOf'])('%s sibling constraints', (keyword) =
     for (const value of [0, 11, 'abc']) expect(schema.safeParse(value).success).toBe(false)
     for (const value of [1, 10, 'ok']) expect(schema.safeParse(value).success).toBe(true)
   })
+})
+
+describe('OpenAPI input work limits', () => {
+  it('validates a shared input model in both locations and rejects recursive input models', () => {
+    const leaf = { type: 'string', minLength: 1 } as const
+    const schema = openApiSchemaToZod({ type: 'object', properties: { left: leaf, right: leaf } })
+    expect(schema.safeParse({ left: 'a', right: 'b' }).success).toBe(true)
+    expect(schema.safeParse({ left: 'a', right: '' }).success).toBe(false)
+    const recursive: Record<string, unknown> = { type: 'object' }
+    recursive.properties = { child: recursive }
+    expect(() => openApiSchemaToZod(recursive)).toThrow(/recursive OpenAPI input schema/i)
+  })
+
+  it('counts repeated metadata against input and catalog budgets', () => {
+    const compiler = createOpenApiSchemaCompiler()
+    const note = { type: 'string', example: 'a'.repeat(256 * 1024) } as const
+    expect(() => compiler({ type: 'object', properties: { a: note, b: note } })).toThrow(
+      /expansion limit/,
+    )
+    for (let i = 0; i < 63; ++i) compiler(note)
+    expect(() => compiler(note)).toThrow(/expansion limit/)
+  })
+
+  it.each([
+    ['^\\d{4}-\\d{2}$', '2026-12', 'x2026-12'],
+    ['cat|dog', 'a dog here', 'pets'],
+    ['^.$', '猫', '\r'],
+    ['^.$', '🐈', '\u2028'],
+    ['^\\uD83D\\uDE00$', '😀', '😁'],
+    ['^[\\s]+$', '\ufeff\u00a0', '\u0085'],
+    ['^[a\\S]$', 'b', '\u202f'],
+  ])('publishes and enforces the supported Unicode pattern %s', (pattern, valid, invalid) => {
+    const schema = openApiSchemaToZod({ type: 'string', pattern })
+    expect(z.toJSONSchema(schema)).toMatchObject({ pattern })
+    expect(schema.safeParse(valid).success).toBe(true)
+    expect(schema.safeParse(invalid).success).toBe(false)
+  })
+
+  it.each(['[', '(?=USD)USD', 'a'.repeat(513), '[abcde]{999}'])(
+    'rejects malformed, unsupported or over-budget patterns before registration',
+    (pattern) => {
+      expect(() => openApiSchemaToZod({ type: 'string', pattern })).toThrow(/OpenAPI pattern/)
+    },
+  )
 })

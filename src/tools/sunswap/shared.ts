@@ -66,6 +66,13 @@ export const optionalUnsignedIntParam = (description: string) =>
     .optional()
     .describe(description)
 
+// SunKit treats a zero desired amount as a request to derive that side from the pool price.
+const positiveAmount = z.string().regex(/^0*[1-9]\d*$/, 'Expected a positive raw token amount.')
+export const positionAmounts = z.object({
+  amount0Desired: positiveAmount.describe('Desired token0 amount in raw units.'),
+  amount1Desired: positiveAmount.describe('Desired token1 amount in raw units.'),
+})
+
 export function defaultLiquidityMinimum(desired: string): string {
   // Round up so the integer minimum guarantees at least 95% of the desired amount.
   return ((BigInt(desired) * 95n + 99n) / 100n).toString()

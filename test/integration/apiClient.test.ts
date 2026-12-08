@@ -1,4 +1,5 @@
 import { executeApiCall } from '../../src/apiClient'
+import { mapOpenApiToMcpTools } from '../../src/mcpMapper'
 import { testConfig } from '../fixtures/test-config'
 import { createTestApiCallDetails } from '../utils/testTypes'
 const testCredentials = {
@@ -26,24 +27,22 @@ describe('API Client Integration Tests (SUN.IO)', () => {
     fetchSpy.mockRestore()
   })
 
-  it('restricts mapped calls to the public connector when required by server policy', async () => {
-    const details = createTestApiCallDetails({
-      pathTemplate: '/status',
-      serverUrl: 'http://127.0.0.1',
-    })
+  it('uses the checked connector for spec-selected servers and permits an explicit private target', async () => {
+    const loopback = 'http://127.0.0.1'
+    const map = (serverUrl: string, targetApiBaseUrl?: string) =>
+      mapOpenApiToMcpTools(
+        {
+          servers: [{ url: serverUrl }],
+          paths: { '/status': { get: { operationId: 'getStatus' } } },
+        },
+        { targetApiBaseUrl, customHeaders: {} },
+      )[0].apiCallDetails
     fetchSpy.mockImplementation(async () => new Response('ok'))
-    expect((await executeApiCall({ ...details, publicOnly: true }, {})).success).toBe(false)
+    expect((await executeApiCall(map(loopback), {})).success).toBe(false)
     expect(fetchSpy).not.toHaveBeenCalled()
-    expect((await executeApiCall(details, {})).success).toBe(true)
+    expect((await executeApiCall(map(loopback, loopback), {})).success).toBe(true)
     expect(fetchSpy.mock.calls[0][1]).not.toHaveProperty('dispatcher')
-    expect(
-      (
-        await executeApiCall(
-          { ...details, serverUrl: 'https://upstream.invalid', publicOnly: true },
-          {},
-        )
-      ).success,
-    ).toBe(true)
+    expect((await executeApiCall(map('https://upstream.invalid'), {})).success).toBe(true)
     expect(fetchSpy.mock.calls[1][1]).toHaveProperty('dispatcher')
   })
 

@@ -12,11 +12,12 @@ import type {
 import { config, type SpecToolFilter, type ToolFilterConfig } from './config'
 import { hasOutboundApiCredentials } from './utils/httpAuth'
 import { allowsLauncherRoute, isValidOpenApiPath } from './utils/openApiPath'
-import { openApiSchemaToZod } from './utils/openApiZod'
+import { createOpenApiSchemaCompiler } from './utils/openApiZod'
 
 export interface MapperOptions {
   credentials?: ApiCredentials
   targetApiBaseUrl?: string
+  publicOnly?: boolean
   requestTimeoutMs?: number
   customHeaders?: Record<string, string>
   disableXMcp?: boolean
@@ -95,6 +96,7 @@ export function mapOpenApiToMcpTools(
   openapi: ProcessedOpenAPI,
   options?: MapperOptions,
 ): MappedTool[] {
+  const openApiSchemaToZod = createOpenApiSchemaCompiler()
   const mappedTools: MappedTool[] = []
   const globalSecurity = openapi.security || null
   const securitySchemes = openapi.components?.securitySchemes || undefined
@@ -107,10 +109,13 @@ export function mapOpenApiToMcpTools(
 
   const hasExplicitHeadersOption = Boolean(options && 'customHeaders' in options)
   const hasExplicitTargetOption = Boolean(options && 'targetApiBaseUrl' in options)
-  const target =
-    hasExplicitTargetOption || hasExplicitHeadersOption
-      ? options?.targetApiBaseUrl
-      : config.targetApiBaseUrl
+  const useOptionTarget = hasExplicitTargetOption || hasExplicitHeadersOption
+  const target = useOptionTarget ? options?.targetApiBaseUrl : config.targetApiBaseUrl
+  // OpenAPI servers may come from remote references or overlays, even in a local spec.
+  const publicOnly =
+    !target ||
+    options?.publicOnly === true ||
+    (!useOptionTarget && config.specConfigs?.[0]?.publicOnly === true)
   const baseServerUrl = (target || openapi.servers?.[0]?.url || '/').replace(/\/$/, '')
   const customHeaders = {
     ...(hasExplicitHeadersOption
@@ -268,6 +273,7 @@ export function mapOpenApiToMcpTools(
         launcherFilter: launcher,
         pathTemplate: path,
         serverUrl: baseServerUrl,
+        publicOnly,
         requestTimeoutMs: options?.requestTimeoutMs ?? config.requestTimeoutMs,
         credentials,
         customHeaders,

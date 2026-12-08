@@ -32,6 +32,8 @@
  * ```
  */
 
+import { Worker } from 'node:worker_threads'
+import { documentWork } from './utils/documentWork'
 import { JSONPath } from 'jsonpath-plus'
 import { load as yamlLoad, dump as yamlDump } from 'js-yaml'
 import deepmerge from 'deepmerge'
@@ -137,7 +139,7 @@ export class OverlayApplier {
   }
 
   /** Public API: apply overlay to target (both can be objects or text) */
-  apply(target: string | unknown, overlay: string | OverlayDoc): unknown {
+  apply(target: string | unknown, overlay: string | OverlayDoc, workLimit?: number): unknown {
     const overlayDoc: OverlayDoc =
       typeof overlay === 'string' ? this.parseOverlay(overlay) : overlay
     if (!overlayDoc.overlay)
@@ -149,13 +151,13 @@ export class OverlayApplier {
     let workingDoc: any = this.clone(targetObj)
 
     for (const action of overlayDoc.actions) {
-      workingDoc = this.applyAction(workingDoc, action)
+      workingDoc = this.applyAction(workingDoc, action, workLimit)
     }
     return workingDoc
   }
 
   /** Apply a single action and return the mutated document */
-  private applyAction(doc: any, action: Action): any {
+  private applyAction(doc: any, action: Action, workLimit?: number): any {
     const { target: expr, update, remove = false } = action
     if (!expr) throw new Error('Action is missing required "target" field')
 
@@ -167,6 +169,8 @@ export class OverlayApplier {
 
     // Per spec: if zero matches found, silently ignore (no-op)
     if (!matches.length) return doc
+    if (workLimit !== undefined && matches.length > 2048)
+      throw new Error('OpenAPI overlay match limit exceeded')
 
     if (remove === true) {
       const arrayRemovals = new Map<unknown[], Set<number>>()
@@ -201,8 +205,17 @@ export class OverlayApplier {
 
     if (update !== undefined) {
       const arrayMerge = (dest: unknown[], src: unknown[]) => dest.concat(src)
+      let remaining = workLimit
+      if (remaining !== undefined) {
+        remaining -= documentWork(update, remaining, 'OpenAPI overlay update') * matches.length
+        if (remaining < 0) throw new Error('OpenAPI overlay update expansion limit exceeded')
+      }
       for (const match of matches) {
         const { parent, parentProperty } = match
+        if (remaining !== undefined) {
+          const current = parent ? parent[parentProperty!] : doc
+          remaining -= documentWork(current, remaining, 'OpenAPI overlay merge')
+        }
         if (!parent) {
           if (Array.isArray(doc)) {
             doc.push(update)
@@ -246,6 +259,48 @@ export class OverlayApplier {
     }
 
     return doc
+  }
+}
+
+// JSONPath evaluates the entire selector before returning matches, so a match-count check
+// alone cannot bound it. Run low-trust actions outside the server isolate.
+const OVERLAY_WORK_LIMIT = 8 * 1024 * 1024
+export async function applyBoundedOverlay(
+  target: unknown,
+  overlay: OverlayDoc,
+  timeoutMs: number,
+): Promise<unknown> {
+  if (overlay.actions.length > 128) throw new Error('OpenAPI overlay action limit exceeded')
+  documentWork(overlay, OVERLAY_WORK_LIMIT, 'OpenAPI overlay')
+  documentWork(target, OVERLAY_WORK_LIMIT, 'OpenAPI overlay target')
+  const entry = require.resolve('./overlay-worker')
+  const worker = new Worker(entry, {
+    workerData: { target, overlay, workLimit: OVERLAY_WORK_LIMIT },
+    resourceLimits: { maxOldGenerationSizeMb: 64, maxYoungGenerationSizeMb: 8 },
+    execArgv: entry.endsWith('.ts') ? ['--require', 'ts-node/register/transpile-only'] : [],
+  })
+  try {
+    return await new Promise((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error('OpenAPI overlay time limit exceeded')),
+        timeoutMs,
+      )
+      worker.once('message', (message) => {
+        clearTimeout(timer)
+        if ('error' in message) reject(new Error(message.error))
+        else resolve(message.result)
+      })
+      worker.once('error', (error) => {
+        clearTimeout(timer)
+        reject(error)
+      })
+      worker.once('exit', () => {
+        clearTimeout(timer)
+        reject(new Error('OpenAPI overlay worker exited before returning a result'))
+      })
+    })
+  } finally {
+    await worker.terminate()
   }
 }
 

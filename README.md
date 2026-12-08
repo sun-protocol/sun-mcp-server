@@ -421,13 +421,13 @@ The higher-level SUNSwap tools automatically compute or fill in parameters so th
 **V3 Mint (`sunswap_v3_mint_position`):**
 
 - If tick range is omitted, defaults to ±50 × tickSpacing around the current price
-- Supports single-sided input — provide only `amount0` or `amount1`
-- Mint and increase default each minimum to 95% of the supplied positive desired amount, rounded up in raw units. Supply the minimum explicitly for an auto-computed side. Decrease requires both quoted minimums in pool token order. One minimum may be zero for a one-sided position.
+- V3 and V4 mint and increase require positive `amount0Desired` and `amount1Desired` in raw units. SunKit 1.2.0 interprets zero as permission to calculate a new amount from the pool price. These tools reject a missing or zero budget before any approval.
+- Mint and increase default each minimum to 95% of the supplied positive desired amount, rounded up in raw units. Decrease requires both quoted minimums in pool token order. One minimum may be zero for a one-sided position.
 
 **V4 Mint (`sunswap_v4_mint_position`):**
 
 - If tick range is omitted, defaults to ±100 × tickSpacing around the current price
-- Slippage tolerance defaults to 5%
+- For V4 mint and increase, the configured slippage (default 5%) increases the maximum spend on each supplied amount. Set slippage to zero to use the supplied amounts as hard caps.
 
 **Swap tools:**
 

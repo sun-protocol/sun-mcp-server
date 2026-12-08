@@ -173,6 +173,78 @@ describe('sunswap tool handlers', () => {
       )
     })
 
+    it('limits the batch before reading balances and reuses repeated assets in input order', async () => {
+      const token = { type: 'TRC20', tokenAddress: v2Amounts.tokenA }
+      const native = { type: 'TRX' }
+      expect(
+        (
+          await handlers.sunswap_get_balances({
+            ...params,
+            tokens: Array(17).fill(native),
+          })
+        ).isError,
+      ).toBe(true)
+      expect(kit.getBalances).not.toHaveBeenCalled()
+      const nativeBalance = { ...native, address: params.ownerAddress, balance: '3' }
+      const tokenBalance = { ...token, address: params.ownerAddress, balance: '7' }
+      kit.getBalances.mockResolvedValueOnce([tokenBalance]).mockResolvedValueOnce([nativeBalance])
+      const input = [
+        token,
+        native,
+        { ...token, tokenAddress: TronWeb.address.toHex(token.tokenAddress) },
+        native,
+      ]
+      const result = await handlers.sunswap_get_balances({ ...params, tokens: input })
+      expect(kit.getBalances).toHaveBeenCalledTimes(2)
+      expect(jsonOf(result)).toEqual([
+        tokenBalance,
+        nativeBalance,
+        { ...tokenBalance, tokenAddress: TronWeb.address.toHex(token.tokenAddress) },
+        nativeBalance,
+      ])
+    })
+
+    it('sends the same TRON contract address when the first request uses EVM hex', async () => {
+      const hex = TronWeb.address.toHex(v2Amounts.tokenA)
+      const tokenAddress = `0x${hex.slice(2)}`
+      const tokens = [tokenAddress, v2Amounts.tokenA].map((address) => ({
+        type: 'TRC20',
+        tokenAddress: address,
+      }))
+      kit.getBalances.mockResolvedValueOnce([
+        { address: params.ownerAddress, balance: '7', type: 'TRC20', tokenAddress: hex },
+      ])
+      const result = await handlers.sunswap_get_balances({ ...params, tokens })
+      expect(kit.getBalances).toHaveBeenCalledTimes(1)
+      expect(kit.getBalances).toHaveBeenCalledWith(
+        expect.objectContaining({
+          tokens: [expect.objectContaining({ tokenAddress: hex.toLowerCase() })],
+        }),
+      )
+      expect(
+        jsonOf(result).map((balance: { tokenAddress: string }) => balance.tokenAddress),
+      ).toEqual([tokenAddress, v2Amounts.tokenA])
+    })
+
+    it('stops scheduling reads when the balance deadline expires', async () => {
+      const deadline = new AbortController()
+      const timeout = jest.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal)
+      try {
+        kit.getBalances.mockImplementationOnce(async () => {
+          deadline.abort()
+          return [{ type: 'TRX', address: params.ownerAddress, balance: '1' }]
+        })
+        const result = await handlers.sunswap_get_balances({
+          ...params,
+          tokens: [{ type: 'TRX' }, { type: 'TRC20', tokenAddress: v2Amounts.tokenA }],
+        })
+        expect(result.isError).toBe(true)
+        expect(kit.getBalances).toHaveBeenCalledTimes(1)
+      } finally {
+        timeout.mockRestore()
+      }
+    })
+
     it('returns isError on failure', async () => {
       kit.getBalances.mockRejectedValueOnce(new Error('rpc timeout'))
       const result = await handlers.sunswap_get_balances(params)
@@ -377,7 +449,13 @@ describe('sunswap tool handlers', () => {
       kit.network = 'nile'
       const v2 = 'TMn1qrmYUMSTXo9babrJLzepKZoPC7M6Sy'
       const v3 = 'TPQzqHbCzQfoVdAV6bLwGDos8Lk2UjXz2R'
-      const position = { positionManagerAddress: v3, amount0Min: '1', amount1Min: '0' }
+      const position = {
+        positionManagerAddress: v3,
+        amount0Desired: '2',
+        amount1Desired: '2',
+        amount0Min: '1',
+        amount1Min: '0',
+      }
       const cases = [
         [
           'sunswap_swap_exact_input',
@@ -790,6 +868,30 @@ describe('sunswap tool handlers', () => {
     expect(kit[method]).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['sunswap_v3_mint_position', 'mintPositionV3'],
+    ['sunswap_v3_increase_liquidity', 'increaseLiquidityV3'],
+    ['sunswap_v4_mint_position', 'mintPositionV4'],
+    ['sunswap_v4_increase_liquidity', 'increaseLiquidityV4'],
+  ] as const)(
+    'requires two explicit positive budgets before %s enters SunKit',
+    async (name, method) => {
+      const input = {
+        positionManagerAddress: 'TLSWrv7eC1AZCXkRjpqMZUmvgd99cj7pPF',
+        amount0Desired: '2',
+        amount1Desired: '3',
+        amount0Min: '1',
+        amount1Min: '1',
+      }
+      for (const key of ['amount0Desired', 'amount1Desired']) {
+        for (const amount of [undefined, '0', '00', '-1']) {
+          expect((await handlers[name]({ ...input, [key]: amount })).isError).toBe(true)
+        }
+      }
+      expect(kit[method]).not.toHaveBeenCalled()
+    },
+  )
+
   it('requires quoted floors before V3 decrease enters SunKit', async () => {
     const input = {
       positionManagerAddress: 'TLSWrv7eC1AZCXkRjpqMZUmvgd99cj7pPF',
@@ -1008,18 +1110,39 @@ describe('sunswap tool handlers', () => {
       [0, 0],
     ]) {
       const slippage = schema.parse(value)
-      await handlers[name]({ token0: 'A', token1: 'B', slippage })
+      await handlers[name]({
+        token0: v2Amounts.tokenA,
+        token1: v2Amounts.tokenB,
+        amount0Desired: '1',
+        amount1Desired: '2',
+        slippage,
+      })
       expect(kit[method]).toHaveBeenLastCalledWith(expect.objectContaining({ slippage: percent }))
     }
     for (const value of [-1, 100]) expect(schema.safeParse(value).success).toBe(false)
   })
 
+  it('rejects an imprecise native V4 maximum before approval', async () => {
+    const input = {
+      token0: 'T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb',
+      token1: v2Amounts.tokenA,
+      amount0Desired: String(Number.MAX_SAFE_INTEGER),
+      amount1Desired: '1',
+    }
+    expect((await handlers.sunswap_v4_mint_position(input)).isError).toBe(true)
+    expect(kit.mintPositionV4).not.toHaveBeenCalled()
+    expect((await handlers.sunswap_v4_mint_position({ ...input, slippage: 0 })).isError).not.toBe(
+      true,
+    )
+  })
+
   describe('sunswap_v4_mint_position', () => {
     const params = {
-      token0: 'TToken0',
-      token1: 'TToken1',
+      token0: v2Amounts.tokenA,
+      token1: v2Amounts.tokenB,
       fee: 500,
       amount0Desired: '100000',
+      amount1Desired: '200000',
     }
 
     it('delegates to kit.mintPositionV4', async () => {
@@ -1029,8 +1152,8 @@ describe('sunswap tool handlers', () => {
       expect(data.txResult.txid).toBe('tx-v4-mint')
       expect(kit.mintPositionV4).toHaveBeenCalledWith(
         expect.objectContaining({
-          token0: 'TToken0',
-          token1: 'TToken1',
+          token0: v2Amounts.tokenA,
+          token1: v2Amounts.tokenB,
         }),
       )
     })
@@ -1081,9 +1204,10 @@ describe('sunswap tool handlers', () => {
   describe('sunswap_v4_increase_liquidity', () => {
     const params = {
       tokenId: '99',
-      token0: 'TToken0',
-      token1: 'TToken1',
+      token0: v2Amounts.tokenA,
+      token1: v2Amounts.tokenB,
       amount0Desired: '50000',
+      amount1Desired: '100000',
     }
 
     it('delegates to kit.increaseLiquidityV4', async () => {

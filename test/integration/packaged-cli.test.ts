@@ -275,6 +275,83 @@ describe('packaged CLI', () => {
     }
   })
 
+  it('reads only bounded regular files during project discovery', () => {
+    const { loadConfig } = require('../../src/config') as typeof import('../../src/config')
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'sun-mcp-config-file-'))
+    const candidate = path.join(cwd, 'openapi-mcp.json')
+    const file = path.join(cwd, 'settings.json')
+    const options = { cwd, argv: [], env: {}, logSummary: false }
+    try {
+      const json = JSON.stringify({ spec: 'fixture.json' })
+      fs.writeFileSync(file, json)
+      fs.symlinkSync(file, candidate)
+      expect(() => loadConfig(options)).toThrow(/configuration file/)
+      expect(loadConfig({ ...options, argv: ['--config', candidate] }).specPath).toBe(
+        path.join(cwd, 'fixture.json'),
+      )
+      fs.unlinkSync(candidate)
+      fs.mkdirSync(candidate)
+      expect(() => loadConfig(options)).toThrow(/configuration file/)
+      fs.rmdirSync(candidate)
+      fs.writeFileSync(candidate, json.padEnd(1024 * 1024))
+      expect(loadConfig(options).specPath).toBe(path.join(cwd, 'fixture.json'))
+      fs.appendFileSync(candidate, ' ')
+      expect(() => loadConfig(options)).toThrow(/configuration file/)
+      // Simulate an in-place append after the descriptor size was checked.
+      const earlier = fs.statSync(candidate)
+      earlier.size = 128
+      const stat = jest.spyOn(fs, 'fstatSync').mockReturnValueOnce(earlier)
+      try {
+        expect(() => loadConfig(options)).toThrow(/configuration file/)
+        expect(stat).toHaveBeenCalled()
+      } finally {
+        stat.mockRestore()
+      }
+    } finally {
+      fs.rmSync(cwd, { recursive: true, force: true })
+    }
+  })
+
+  it('limits project-selected upstreams to public connections and pins all specs to a launcher target', () => {
+    const { loadConfig } = require('../../src/config') as typeof import('../../src/config')
+    const { mapOpenApiToMcpTools } =
+      require('../../src/mcpMapper') as typeof import('../../src/mcpMapper')
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'sun-mcp-upstream-'))
+    const file = path.join(cwd, 'config.json')
+    const doc = {
+      servers: [{ url: 'https://from-spec.example' }],
+      paths: { '/status': { get: { operationId: 'status' } } },
+    }
+    const map = (argv: string[], env: NodeJS.ProcessEnv = {}) =>
+      loadConfig({ argv, env, cwd, logSummary: false }).specConfigs.map(
+        (spec) => mapOpenApiToMcpTools(doc, spec)[0].apiCallDetails,
+      )
+    try {
+      const pinned = 'http://127.0.0.1:9999/approved'
+      const project = 'https://from-project.example'
+      fs.writeFileSync(
+        file,
+        JSON.stringify({ specs: [{ spec: 'a.json', targetUrl: project }, { spec: 'b.json' }] }),
+      )
+      expect(map([], { ALLOW_PRIVATE_URLS: 'true' })).toMatchObject([
+        { serverUrl: project, publicOnly: true },
+        { serverUrl: doc.servers[0].url, publicOnly: true },
+      ])
+      for (const details of [
+        ...map(['--targetUrl', pinned]),
+        ...map([], { TARGET_API_BASE_URL: pinned }),
+      ]) {
+        expect(details.serverUrl).toBe(pinned)
+        expect(details.publicOnly).toBe(false)
+      }
+      const trusted = map(['--config', file])
+      expect(trusted[0].publicOnly).toBe(false)
+      expect(trusted[1].publicOnly).toBe(true)
+    } finally {
+      fs.rmSync(cwd, { recursive: true, force: true })
+    }
+  })
+
   it('validates port, timeout, transport, and string-map configuration values without mutating process.env', () => {
     const { loadConfig } = require('../../src/config') as typeof import('../../src/config')
     const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'sun-mcp-validate-'))

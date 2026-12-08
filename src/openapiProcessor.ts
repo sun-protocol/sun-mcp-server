@@ -1,5 +1,5 @@
 import SwaggerParser from '@apidevtools/swagger-parser'
-import { OverlayApplier } from './overlay-applier'
+import { applyBoundedOverlay, OverlayApplier } from './overlay-applier'
 import fs from 'fs/promises'
 import path from 'path'
 import { fileURLToPath } from 'node:url'
@@ -167,6 +167,10 @@ class RemoteDocumentBudget {
   check(): void {
     this.controller.signal.throwIfAborted()
     if (performance.now() >= this.expiresAt) this.abort('Remote OpenAPI load deadline exceeded')
+  }
+
+  get hasRemoteDocuments(): boolean {
+    return this.documents > 0
   }
 
   async read(url: string): Promise<string> {
@@ -367,10 +371,18 @@ export async function getProcessedOpenApi(specConfig?: SpecConfig): Promise<any>
     if (selectedSpec.overlayPaths.length > 0) {
       console.error(`Applying overlays...`)
       const overlayApplier = new OverlayApplier()
+      let remainingOverlayMs = 5000
       for (const overlayPath of selectedSpec.overlayPaths) {
         const overlayJson = await loadOverlay(overlayPath, budget, selectedSpec.projectRoot)
         try {
-          baseApi = overlayApplier.apply(baseApi, overlayJson)
+          if (selectedSpec.projectRoot || budget.hasRemoteDocuments) {
+            const started = performance.now()
+            if (remainingOverlayMs <= 0) throw new Error('OpenAPI overlay time limit exceeded')
+            baseApi = await applyBoundedOverlay(baseApi, overlayJson, Math.ceil(remainingOverlayMs))
+            remainingOverlayMs -= performance.now() - started
+          } else {
+            baseApi = overlayApplier.apply(baseApi, overlayJson)
+          }
           console.error(`Applied overlay: ${resourceForLogging(overlayPath)}`)
         } catch (err) {
           const detail = err instanceof Error ? err.message : String(err)
