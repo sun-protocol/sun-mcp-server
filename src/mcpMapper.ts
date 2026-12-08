@@ -9,9 +9,9 @@ import type {
   McpToolDefinition,
   ApiCredentials,
 } from './types'
-import { config, type ToolFilterConfig } from './config'
+import { config, type SpecToolFilter, type ToolFilterConfig } from './config'
 import { hasOutboundApiCredentials } from './utils/httpAuth'
-import { isValidOpenApiPath } from './utils/openApiPath'
+import { allowsLauncherRoute, isValidOpenApiPath } from './utils/openApiPath'
 import { openApiSchemaToZod } from './utils/openApiZod'
 
 export interface MapperOptions {
@@ -20,10 +20,7 @@ export interface MapperOptions {
   requestTimeoutMs?: number
   customHeaders?: Record<string, string>
   disableXMcp?: boolean
-  filter?: {
-    whitelist: string[] | null
-    blacklist: string[]
-  }
+  filter?: SpecToolFilter
   toolPrefix?: string
 }
 
@@ -32,6 +29,7 @@ export function shouldIncludeOperation(
   path: string | undefined,
   method: string | undefined,
   filter: ToolFilterConfig,
+  toolName?: string,
 ): boolean {
   const urlPattern = path && method ? `${method.toUpperCase()}:${path}` : undefined
   const matches = (pattern: string) =>
@@ -39,7 +37,12 @@ export function shouldIncludeOperation(
       (operationId && minimatch(operationId, pattern)) ||
       (urlPattern && minimatch(urlPattern, pattern)),
     )
-  return !filter.blacklist.some(matches) && (!filter.whitelist || filter.whitelist.some(matches))
+  return (
+    !filter.blacklist.some(
+      (pattern) => matches(pattern) || (toolName && minimatch(toolName, pattern)),
+    ) &&
+    (!filter.whitelist || filter.whitelist.some(matches))
+  )
 }
 
 function isReferenceObject(obj: any): obj is OpenAPIV3.ReferenceObject {
@@ -144,11 +147,19 @@ export function mapOpenApiToMcpTools(
         }
       : undefined
 
+  const launcher = effectiveFilter.launcher
+  const basePath = URL.parse(baseServerUrl)?.pathname.replace(/\/+$/, '')
+  if (launcher?.whitelist?.length && !launcher.whitelist.some((rule) => rule.includes(':/'))) {
+    console.error(
+      'Use METHOD:/path rules in the launcher whitelist to expose OpenAPI operations from an automatically discovered project.',
+    )
+  }
+
   const httpMethods = new Set(['get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'trace'])
 
   for (const path in openapi.paths) {
     if (!isValidOpenApiPath(path)) {
-      console.error(`Skipping unsafe or invalid OpenAPI path key: ${path}`)
+      console.error('Skipping unsafe or invalid OpenAPI path key.')
       continue
     }
 
@@ -162,13 +173,8 @@ export function mapOpenApiToMcpTools(
       if (!operation || typeof operation !== 'object') continue
 
       const operationId = operation.operationId
-      if (!shouldIncludeOperation(operationId, path, method, effectiveFilter)) {
-        continue
-      }
       if (!operationId) {
-        console.error(
-          `Skipping operation ${method.toUpperCase()} ${path} due to missing operationId.`,
-        )
+        console.error(`Skipping ${method.toUpperCase()} operation due to missing operationId.`)
         continue
       }
 
@@ -177,6 +183,21 @@ export function mapOpenApiToMcpTools(
 
       const defaultName = options?.toolPrefix ? `${options.toolPrefix}${operationId}` : operationId
       const toolName = resolveMcpOverride(operationExt, pathExt, 'name') ?? defaultName
+      if (!shouldIncludeOperation(operationId, path, method, effectiveFilter, toolName)) continue
+      if (
+        launcher &&
+        (!shouldIncludeOperation(
+          operationId,
+          undefined,
+          undefined,
+          { whitelist: null, blacklist: launcher.blacklist },
+          toolName,
+        ) ||
+          basePath === undefined ||
+          !allowsLauncherRoute(launcher, method, `${basePath}${path}`))
+      )
+        continue
+
       const toolDescription =
         resolveMcpOverride(operationExt, pathExt, 'description') ||
         operation.description ||
@@ -244,6 +265,7 @@ export function mapOpenApiToMcpTools(
 
       const apiDetails: ApiCallDetails = {
         method: method.toUpperCase(),
+        launcherFilter: launcher,
         pathTemplate: path,
         serverUrl: baseServerUrl,
         requestTimeoutMs: options?.requestTimeoutMs ?? config.requestTimeoutMs,

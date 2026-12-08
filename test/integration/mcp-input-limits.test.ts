@@ -175,6 +175,48 @@ describe('MCP HTTP tool access and input limits', () => {
     expect(await response.text()).toMatch(/batch/i)
   })
 
+  it('rejects duplicate IDs before invoking a tool and preserves distinct requests', async () => {
+    const call = balanceCall([{ type: 'TRX' }])
+    const response = await post([call, call, { ...call, id: 2 }])
+    const messages = await response.json()
+    expect(messages).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: 1, error: expect.objectContaining({ code: -32600 }) }),
+        expect.objectContaining({ id: 2, result: expect.any(Object) }),
+      ]),
+    )
+    expect(getBalances).toHaveBeenCalledTimes(1)
+  })
+
+  it('holds the shared tool budget until active batch members settle', async () => {
+    let release!: () => void
+    let ready!: () => void
+    const pending = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const started = new Promise<void>((resolve) => {
+      ready = resolve
+    })
+    getBalances.mockImplementation(async () => {
+      if (getBalances.mock.calls.length === 64) ready()
+      await pending
+      return { balances: [] }
+    })
+    const call = balanceCall([{ type: 'TRX' }])
+    const batch = post(Array.from({ length: 64 }, (_, id) => ({ ...call, id })))
+    try {
+      await started
+      const busy = await (await post(call)).json()
+      expect(busy.result.isError).toBe(true)
+      expect(getBalances).toHaveBeenCalledTimes(64)
+    } finally {
+      release()
+      await batch
+      getBalances.mockResolvedValue({ balances: [] })
+    }
+    expect((await (await post(call)).json()).result.isError).not.toBe(true)
+  })
+
   it('rejects oversized valid token collections before the RPC handler runs', async () => {
     const response = await post(balanceCall(Array.from({ length: 10001 }, () => ({ type: 'TRX' }))))
     const message = (await response.json()) as {

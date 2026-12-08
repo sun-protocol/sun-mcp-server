@@ -26,6 +26,27 @@ describe('API Client Integration Tests (SUN.IO)', () => {
     fetchSpy.mockRestore()
   })
 
+  it('restricts mapped calls to the public connector when required by server policy', async () => {
+    const details = createTestApiCallDetails({
+      pathTemplate: '/status',
+      serverUrl: 'http://127.0.0.1',
+    })
+    fetchSpy.mockImplementation(async () => new Response('ok'))
+    expect((await executeApiCall({ ...details, publicOnly: true }, {})).success).toBe(false)
+    expect(fetchSpy).not.toHaveBeenCalled()
+    expect((await executeApiCall(details, {})).success).toBe(true)
+    expect(fetchSpy.mock.calls[0][1]).not.toHaveProperty('dispatcher')
+    expect(
+      (
+        await executeApiCall(
+          { ...details, serverUrl: 'https://upstream.invalid', publicOnly: true },
+          {},
+        )
+      ).success,
+    ).toBe(true)
+    expect(fetchSpy.mock.calls[1][1]).toHaveProperty('dispatcher')
+  })
+
   it.each([
     [
       'deepObject',
@@ -249,9 +270,30 @@ describe('API Client Integration Tests (SUN.IO)', () => {
     expect(fetchSpy).not.toHaveBeenCalled()
   })
 
+  it('checks launcher route filters again after path parameter substitution', async () => {
+    const details = createTestApiCallDetails({
+      serverUrl: 'https://api.example.test/v1',
+      pathTemplate: '/items/{id}',
+      launcherFilter: {
+        whitelist: ['GET:/v1/items/*'],
+        blacklist: ['GET:/v1/items/private', 'GET:/v1/items/%E6%B1%A0%20B'],
+      },
+      parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+    })
+    fetchSpy.mockResolvedValue(jsonResponse(200, { id: 'public' }))
+    expect((await executeApiCall(details, { id: 'private' })).statusCode).toBe(403)
+    expect((await executeApiCall(details, { id: '池 B' })).statusCode).toBe(403)
+    expect(fetchSpy).not.toHaveBeenCalled()
+    for (const id of ['public', '池 A']) {
+      expect((await executeApiCall(details, { id })).success).toBe(true)
+    }
+    expect(fetchSpy).toHaveBeenCalledTimes(2)
+  })
+
   it('does not expose query, URL, header, or exception credentials in logs', async () => {
     const secrets = {
       path: 'path-credential-fixture',
+      route: 'route-credential-fixture',
       query: 'query-token-fixture',
       signedUrl: 'signed-url-fixture',
       urlPassword: 'url-password-fixture',
@@ -268,7 +310,7 @@ describe('API Client Integration Tests (SUN.IO)', () => {
 
     const apiCallDetails = createTestApiCallDetails({
       method: 'GET',
-      pathTemplate: '/v1/resource/{resourceId}',
+      pathTemplate: `/v1/${secrets.route}/{resourceId}`,
       credentials: {
         origin: 'https://api.example.test',
         securityCredentials: { QueryCredential: secrets.security },

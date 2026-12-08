@@ -9,7 +9,7 @@ import {
   WRITE_ANNOTATIONS,
   type SunswapToolsDeps,
 } from './shared'
-import { resolveAndValidateOptionalRecipient } from './swapValidation'
+import { abiAddress, resolveAndValidateOptionalRecipient } from './swapValidation'
 
 export function createV4Tools({ kit }: SunswapToolsDeps) {
   return [
@@ -127,18 +127,33 @@ export function createV4Tools({ kit }: SunswapToolsDeps) {
         token1: z.string().describe('Token1 contract address (base58). Required for pool lookup.'),
         fee: z.number().int().optional().describe('Pool fee tier for lookup. Defaults to 500.'),
         amount0Min: optionalUnsignedIntParam(
-          'Minimum token0 to receive. Defaults to 0 with slippage applied.',
+          'Hard minimum for the supplied token0, in raw units. At least one minimum must be positive.',
         ),
         amount1Min: optionalUnsignedIntParam(
-          'Minimum token1 to receive. Defaults to 0 with slippage applied.',
+          'Hard minimum for the supplied token1, in raw units. At least one minimum must be positive.',
         ),
-        slippage: optionalV4SlippageParam(),
+        slippage: optionalV4SlippageParam().describe(
+          'Accepted for compatibility. Withdrawal minimums are used exactly as supplied.',
+        ),
         deadline: optionalDeadlineParam(),
       },
       annotations: WRITE_ANNOTATIONS('SUNSwap V4 Decrease Liquidity'),
       errorPrefix: 'Error decreasing V4 liquidity',
-      execute: async (input) =>
-        kit.decreaseLiquidityV4({ ...input, slippage: v4SlippagePercent(input.slippage) }),
+      execute: async (input) => {
+        const min0 = input.amount0Min ?? '0'
+        const min1 = input.amount1Min ?? '0'
+        if (BigInt(min0) === 0n && BigInt(min1) === 0n) {
+          throw new Error('Provide at least one positive V4 withdrawal minimum.')
+        }
+        // SunKit sorts currencies but expects the minimums already in pool order.
+        const reversed = abiAddress(input.token0) > abiAddress(input.token1)
+        return kit.decreaseLiquidityV4({
+          ...input,
+          amount0Min: reversed ? min1 : min0,
+          amount1Min: reversed ? min0 : min1,
+          slippage: 0,
+        })
+      },
     }),
 
     defineSunswapTool({

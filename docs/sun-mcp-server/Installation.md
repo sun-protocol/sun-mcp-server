@@ -43,9 +43,10 @@ npm start
 
 ### HTTP Mode
 
+Inject `MCP_AUTH_TOKEN` into the launcher environment with your secret manager. The Docker examples forward it by name.
+
 ```bash
-MCP_AUTH_TOKEN="replace-with-strong-secret" \
-  npm start -- --transport streamable-http --host 127.0.0.1 --port 8080 --mcpPath /
+npm start -- --transport streamable-http --host 127.0.0.1 --port 8080 --mcpPath /
 ```
 
 The packaged `sun-mcp-server` command first checks the working directory for
@@ -60,7 +61,7 @@ When `MCP_SERVER_PATH` is `/` or `/mcp`, both paths are accepted for MCP client 
 ```bash
 docker build -t sun-mcp-server:local .
 docker run --rm -p 8080:8080 \
-  -e MCP_AUTH_TOKEN="replace-with-strong-secret" \
+  -e MCP_AUTH_TOKEN \
   sun-mcp-server:local
 ```
 
@@ -69,7 +70,7 @@ specification. Override runtime settings with environment variables when needed:
 
 ```bash
 docker run --rm -p 9090:9090 \
-  -e MCP_AUTH_TOKEN="replace-with-strong-secret" \
+  -e MCP_AUTH_TOKEN \
   -e MCP_SERVER_PORT=9090 \
   -e MCP_SERVER_PATH=/ \
   sun-mcp-server:local

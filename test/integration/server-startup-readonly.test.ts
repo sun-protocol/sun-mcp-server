@@ -733,6 +733,7 @@ describe('server startup in read-only mode', () => {
       mapTarget('https://public.example'),
       mapTarget('http://127.0.0.1'),
       mapTarget('https://private.example/base?token=fixture'),
+      mapTarget('https://example.com/path-credential-fixture'),
     ]) {
       mappedOpenApiTools = [...publicTools, ...privateTools]
       await expect(startServer()).rejects.toThrow(/public upstream URLs/i)

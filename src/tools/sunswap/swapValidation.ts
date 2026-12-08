@@ -60,7 +60,9 @@ const V2_TRX_IN_SWAP_FUNCTIONS: ReadonlySet<string> = new Set([
   'swapExactETHForTokensSupportingFeeOnTransferTokens',
 ])
 
-const CANONICAL_SWAP_SELECTORS: Readonly<Record<string, string>> = {
+const CANONICAL_ROUTER_SELECTORS: Readonly<Record<string, string>> = {
+  addLiquidity: 'addLiquidity(address,address,uint256,uint256,uint256,uint256,address,uint256)',
+  addLiquidityETH: 'addLiquidityETH(address,uint256,uint256,uint256,address,uint256)',
   swapExactInput:
     'swapExactInput(address[],string[],uint256[],uint24[],(uint256,uint256,address,uint256))',
   exactInput: 'exactInput((bytes,address,uint256,uint256,uint256))',
@@ -130,7 +132,7 @@ function assertNonEmptyAddressArray(value: unknown, fieldName: string, minLength
   })
 }
 
-function abiAddress(value: unknown): string {
+export function abiAddress(value: unknown): string {
   if (typeof value === 'string') {
     const address = value.trim()
     if (/^0x[0-9a-fA-F]{40}$/.test(address)) {
@@ -204,7 +206,7 @@ function expandAbiInputType(input: unknown): string {
   return typed.type
 }
 
-function validateAndFilterSwapAbi(
+export function validateRouterAbi(
   abi: unknown[] | undefined,
   functionName: string,
 ): unknown[] | undefined {
@@ -212,7 +214,7 @@ function validateAndFilterSwapAbi(
   if (!Array.isArray(abi) || abi.length === 0) {
     throw new Error('Provided router ABI must be a non-empty array when specified.')
   }
-  const expectedSelector = CANONICAL_SWAP_SELECTORS[functionName]
+  const expectedSelector = CANONICAL_ROUTER_SELECTORS[functionName]
   const matchingEntries = abi.filter((entry) => {
     if (!entry || typeof entry !== 'object') return false
     const record = entry as { type?: string; name?: string }
@@ -423,7 +425,7 @@ export async function validateSwapExactInputRequest(
     }
   }
 
-  const validatedAbi = validateAndFilterSwapAbi(input.abi, functionName)
+  const validatedAbi = validateRouterAbi(input.abi, functionName)
 
   return {
     network,

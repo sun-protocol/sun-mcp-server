@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import {
+  defaultLiquidityMinimum,
   defineSunswapTool,
   optionalAbiParam,
   optionalDeadlineParam,
@@ -26,8 +27,7 @@ function positionMinimum(
 ): string {
   if (minimum !== undefined && /^\d+$/.test(minimum)) return minimum
   if (minimum === undefined && desired && /^\d+$/.test(desired) && BigInt(desired) > 0n) {
-    // Round up to the smallest raw unit that still guarantees 95%.
-    return ((BigInt(desired) * 95n + 99n) / 100n).toString()
+    return defaultLiquidityMinimum(desired)
   }
   throw new Error(`Provide ${field} in raw units when the expected amount is unavailable.`)
 }

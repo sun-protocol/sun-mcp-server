@@ -1,5 +1,7 @@
+import dns from 'node:dns'
 import { BlockList, isIP } from 'node:net'
-import { safeUrlForLogging } from './logging'
+import { Agent } from 'undici'
+import { sanitizeErrorText, safeUrlForLogging } from './logging'
 
 export const DEFAULT_FETCH_TIMEOUT_MS = 10000
 export const DEFAULT_FETCH_MAX_BYTES = 2 * 1024 * 1024 // 2MB
@@ -57,25 +59,48 @@ function parsePositiveEnvInt(raw: string | undefined, fallback: number): number 
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback
 }
 
-function sanitizeErrorText(message: string): string {
-  return message.replace(/https?:\/\/\S+/gi, (match) => safeUrlForLogging(match))
-}
+// net.connect receives these exact answers, including during dual-stack fallback.
+// Keeping the hostname in the URL preserves Host, TLS SNI and certificate validation.
+const publicAgent = new Agent({
+  connect: {
+    lookup(hostname, options, callback) {
+      dns.lookup(hostname, { ...options, all: true }, (error, addresses) => {
+        if (error) return callback(error, [])
+        if (
+          !addresses.length ||
+          addresses.some(
+            ({ address, family }) => isIP(address) !== family || isPrivateOrLocalHost(address),
+          )
+        ) {
+          return callback(new Error('Blocked non-public DNS result'), [])
+        }
+        if (options.all) return callback(null, addresses)
+        callback(null, addresses[0].address, addresses[0].family)
+      })
+    },
+  },
+})
 
-function validateRemoteUrl(rawUrl: string | URL, allowPrivate: boolean): URL {
-  const parsed = new URL(rawUrl)
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new Error(`Unsupported URL protocol: ${parsed.protocol}`)
+export function fetchWithNetworkPolicy(
+  url: URL,
+  init: RequestInit & { redirect: 'error' | 'manual' },
+  publicOnly: boolean,
+): Promise<Response> {
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new Error(`Unsupported URL protocol: ${url.protocol}`)
   }
-  if (!allowPrivate && isPrivateOrLocalHost(parsed.hostname)) {
-    throw new Error(`Blocked private/local URL host: ${parsed.hostname}`)
+  if (publicOnly && isPrivateOrLocalHost(url.hostname)) {
+    throw new Error(`Blocked private/local URL host: ${url.hostname}`)
   }
-  return parsed
+  const options = publicOnly ? { ...init, dispatcher: publicAgent } : init
+  return globalThis.fetch(url.href, options)
 }
 
 /** Counts bytes from fetch's decoded body stream, independent of Content-Length and UTF-16 length. */
 export async function readBoundedResponseText(
   response: Response,
   maxBytes: number,
+  consumeBytes?: (count: number) => void,
 ): Promise<string> {
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) {
     throw new Error('Invalid response byte limit')
@@ -90,12 +115,15 @@ export async function readBoundedResponseText(
       const { done, value } = await reader.read()
       if (done) return text + decoder.decode()
       bytes += value.byteLength
+      consumeBytes?.(value.byteLength)
       if (bytes > maxBytes) {
-        await reader.cancel().catch(() => undefined)
         throw new Error(`Response exceeds ${maxBytes} bytes`)
       }
       text += decoder.decode(value, { stream: true })
     }
+  } catch (error) {
+    await reader.cancel().catch(() => undefined)
+    throw error
   } finally {
     reader.releaseLock()
   }
@@ -107,21 +135,40 @@ export interface FetchFromUrlOptions {
   allowPrivateUrls?: boolean
 }
 
+export function getFetchLimits(options?: FetchFromUrlOptions) {
+  const timeoutMs =
+    options?.timeoutMs ??
+    parsePositiveEnvInt(process.env.FETCH_TIMEOUT_MS, DEFAULT_FETCH_TIMEOUT_MS)
+  const maxBytes =
+    options?.maxBytes ?? parsePositiveEnvInt(process.env.FETCH_MAX_BYTES, DEFAULT_FETCH_MAX_BYTES)
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 0x7fffffff) {
+    throw new Error('Invalid remote fetch timeout')
+  }
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1)
+    throw new Error('Invalid response byte limit')
+  return { timeoutMs, maxBytes }
+}
+
+export interface FetchTransferBudget {
+  signal: AbortSignal
+  consumeBytes: (count: number) => void
+}
+
 /**
  * Fetches content from an HTTP URL using Node's built-in fetch.
  */
-export async function fetchFromUrl(url: string, options?: FetchFromUrlOptions): Promise<string> {
+export async function fetchFromUrl(
+  url: string,
+  options?: FetchFromUrlOptions,
+  transfer?: FetchTransferBudget,
+): Promise<string> {
   let timeout: NodeJS.Timeout | undefined
   const safeUrl = safeUrlForLogging(url)
   try {
     const allowPrivate = options?.allowPrivateUrls ?? process.env.ALLOW_PRIVATE_URLS === 'true'
-    let currentUrl = validateRemoteUrl(url, allowPrivate).href
+    let currentUrl = new URL(url)
 
-    const timeoutMs =
-      options?.timeoutMs ??
-      parsePositiveEnvInt(process.env.FETCH_TIMEOUT_MS, DEFAULT_FETCH_TIMEOUT_MS)
-    const maxBytes =
-      options?.maxBytes ?? parsePositiveEnvInt(process.env.FETCH_MAX_BYTES, DEFAULT_FETCH_MAX_BYTES)
+    const { timeoutMs, maxBytes } = getFetchLimits(options)
     let activeRequest: AbortController
     timeout = setTimeout(() => activeRequest.abort(), timeoutMs)
 
@@ -131,10 +178,15 @@ export async function fetchFromUrl(url: string, options?: FetchFromUrlOptions): 
       let response: Response | undefined
       let bodyConsumed = false
       try {
-        response = await globalThis.fetch(currentUrl, {
-          signal: activeRequest.signal,
-          redirect: 'manual',
-        })
+        const signal = transfer
+          ? AbortSignal.any([activeRequest.signal, transfer.signal])
+          : activeRequest.signal
+        signal.throwIfAborted()
+        response = await fetchWithNetworkPolicy(
+          currentUrl,
+          { signal, redirect: 'manual' },
+          !allowPrivate,
+        )
         if (REDIRECT_STATUS_CODES.has(response.status)) {
           if (hops >= MAX_REDIRECT_HOPS) {
             throw new Error(`Too many HTTP redirects (max ${MAX_REDIRECT_HOPS})`)
@@ -143,14 +195,14 @@ export async function fetchFromUrl(url: string, options?: FetchFromUrlOptions): 
           if (!location) {
             throw new Error(`Redirect response ${response.status} missing Location header`)
           }
-          currentUrl = validateRemoteUrl(new URL(location, currentUrl), allowPrivate).href
+          currentUrl = new URL(location, currentUrl)
           continue
         }
         if (!response.ok) {
           throw new Error(`HTTP error! status: ${response.status} - ${response.statusText}`)
         }
 
-        const content = await readBoundedResponseText(response, maxBytes)
+        const content = await readBoundedResponseText(response, maxBytes, transfer?.consumeBytes)
         bodyConsumed = true
         console.error(`Successfully fetched document from ${safeUrl}`)
         return content
@@ -162,8 +214,9 @@ export async function fetchFromUrl(url: string, options?: FetchFromUrlOptions): 
       }
     }
   } catch (error) {
-    const reason =
-      error instanceof Error ? sanitizeErrorText(error.message || error.name) : String(error)
+    const reason = sanitizeErrorText(
+      error instanceof Error ? error.message || error.name : String(error),
+    )
     console.error(`Error fetching from URL ${safeUrl}: ${reason}`)
     throw new Error(`Remote fetch failed: ${reason}`)
   } finally {
@@ -172,5 +225,5 @@ export async function fetchFromUrl(url: string, options?: FetchFromUrlOptions): 
 }
 
 export function isHttpUrl(urlOrPath: string): boolean {
-  return urlOrPath.startsWith('http://') || urlOrPath.startsWith('https://')
+  return /^https?:\/\//i.test(urlOrPath)
 }

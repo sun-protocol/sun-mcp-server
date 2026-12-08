@@ -5,7 +5,12 @@ import path from 'path'
 import { fileURLToPath } from 'node:url'
 import YAML from 'js-yaml'
 import { config } from './config'
-import { isHttpUrl, fetchFromUrl, type FetchFromUrlOptions } from './utils/httpClient'
+import {
+  isHttpUrl,
+  fetchFromUrl,
+  getFetchLimits,
+  type FetchFromUrlOptions,
+} from './utils/httpClient'
 import type { SpecConfig } from './config'
 import { safeUrlForLogging } from './utils/logging'
 
@@ -47,12 +52,25 @@ function validateOpenApiSpec(api: any): void {
   console.error('OpenAPI specification validation passed')
 }
 
-function parseDocumentContent(content: string, pathOrUrl: string): unknown {
+function parseDocumentContent(
+  content: string,
+  pathOrUrl: string,
+  remoteReference = false,
+): unknown {
   const isRemote = isHttpUrl(pathOrUrl)
   const ext = path.extname(isRemote ? new URL(pathOrUrl).pathname : pathOrUrl).toLowerCase()
 
+  // Keep SwaggerParser's external text and binary examples opaque, and use its YAML schema for
+  // references. Root specs and overlay files retain their original YAML syntax.
+  if (remoteReference && /^\.(txt|htm|html|md|xml|js|min|map|css|scss|less|svg)$/.test(ext)) {
+    return content
+  }
+  if (remoteReference && /^\.(jpeg|jpg|gif|png|bmp|ico)$/.test(ext)) {
+    return Buffer.from(content, 'utf8')
+  }
+  const yamlOptions = remoteReference ? { schema: YAML.JSON_SCHEMA } : undefined
   if (ext === '.yaml' || ext === '.yml') {
-    return YAML.load(content)
+    return YAML.load(content, yamlOptions)
   }
   if (ext === '.json') {
     return JSON.parse(content)
@@ -61,19 +79,19 @@ function parseDocumentContent(content: string, pathOrUrl: string): unknown {
     try {
       return JSON.parse(content)
     } catch {
-      return YAML.load(content)
+      return YAML.load(content, yamlOptions)
     }
   }
   throw new Error(`Unsupported document file extension: ${ext || '(none)'}`)
 }
 
-function assertOnlyHttpRefsInRemoteDocument(document: unknown, baseRemoteUrl: string): void {
+function qualifyRemoteReferences(document: unknown, baseRemoteUrl: string): void {
   const stack: unknown[] = [document]
   const visited = new WeakSet<object>()
 
   while (stack.length > 0) {
     const current = stack.pop()
-    if (!current || typeof current !== 'object') continue
+    if (!current || typeof current !== 'object' || ArrayBuffer.isView(current)) continue
     if (visited.has(current)) continue
     visited.add(current)
 
@@ -87,7 +105,10 @@ function assertOnlyHttpRefsInRemoteDocument(document: unknown, baseRemoteUrl: st
     const record = current as Record<string, unknown>
     if (typeof record.$ref === 'string') {
       const rawRef = record.$ref.trim()
-      if (rawRef && !rawRef.startsWith('#')) {
+      // Named anchors are left to SwaggerParser; they are not JSON Pointers.
+      if (rawRef.startsWith('#') && rawRef !== '#' && !rawRef.startsWith('#/')) {
+        record.$ref = rawRef
+      } else if (record.$ref.length > 0) {
         if (/^[a-zA-Z]:[\\/]/.test(rawRef) || rawRef.startsWith('\\\\')) {
           throw new Error(`Blocked local path $ref in remote OpenAPI document: ${rawRef}`)
         }
@@ -102,6 +123,8 @@ function assertOnlyHttpRefsInRemoteDocument(document: unknown, baseRemoteUrl: st
             `Blocked non-HTTP(S) $ref protocol "${resolved.protocol}" in remote OpenAPI document.`,
           )
         }
+        // Bind the checked target to its source document before the parser merges any $ref siblings.
+        record.$ref = resolved.href.replace(/\\/g, '%5C')
       }
     }
 
@@ -111,18 +134,76 @@ function assertOnlyHttpRefsInRemoteDocument(document: unknown, baseRemoteUrl: st
   }
 }
 
-function createSafeRemoteHttpResolver(
-  fetchOptions: FetchFromUrlOptions,
-): SwaggerParser.HTTPResolverOptions {
-  return {
-    order: 1,
-    canRead: (file: SwaggerParser.FileInfo) => isHttpUrl(file.url),
-    read: async (file: SwaggerParser.FileInfo) => {
-      const content = await fetchFromUrl(file.url, fetchOptions)
-      const parsed = parseDocumentContent(content, file.url)
-      assertOnlyHttpRefsInRemoteDocument(parsed, file.url)
-      return Buffer.from(content, 'utf8')
-    },
+// These limits apply to one configured spec, including its remote root, references and overlays.
+const MAX_REMOTE_DOCUMENTS = 32
+const DEFAULT_REMOTE_BYTES = 8 * 1024 * 1024
+const MAX_CONCURRENT_READS = 4
+const DEFAULT_REMOTE_DEADLINE_MS = 30_000
+
+class RemoteDocumentBudget {
+  private readonly controller = new AbortController()
+  private readonly waiters: Array<() => void> = []
+  private documents = 0
+  private bytes = 0
+  private active = 0
+  private expiresAt = Infinity
+  private deadline?: NodeJS.Timeout
+
+  private readonly maxBytes: number
+  private readonly timeoutMs: number
+
+  constructor(private readonly options: FetchFromUrlOptions) {
+    const limits = getFetchLimits(options)
+    this.maxBytes = Math.max(DEFAULT_REMOTE_BYTES, limits.maxBytes)
+    this.timeoutMs = Math.max(DEFAULT_REMOTE_DEADLINE_MS, limits.timeoutMs)
+  }
+
+  private abort(message: string): never {
+    const error = new Error(message)
+    this.controller.abort(error)
+    throw error
+  }
+
+  check(): void {
+    this.controller.signal.throwIfAborted()
+    if (performance.now() >= this.expiresAt) this.abort('Remote OpenAPI load deadline exceeded')
+  }
+
+  async read(url: string): Promise<string> {
+    this.check()
+    if (++this.documents > MAX_REMOTE_DOCUMENTS)
+      this.abort('Remote OpenAPI document limit exceeded')
+    if (!this.deadline) {
+      this.expiresAt = performance.now() + this.timeoutMs
+      this.deadline = setTimeout(() => {
+        this.controller.abort(new Error('Remote OpenAPI load deadline exceeded'))
+      }, this.timeoutMs).unref()
+    }
+    if (this.active >= MAX_CONCURRENT_READS) {
+      await new Promise<void>((resume) => this.waiters.push(resume))
+    } else {
+      this.active++
+    }
+    try {
+      this.check()
+      return await fetchFromUrl(url, this.options, {
+        signal: this.controller.signal,
+        consumeBytes: (count) => {
+          this.check()
+          this.bytes += count
+          if (this.bytes > this.maxBytes) this.abort('Remote OpenAPI byte limit exceeded')
+        },
+      })
+    } finally {
+      const next = this.waiters.shift()
+      if (next) next()
+      else this.active--
+    }
+  }
+
+  close(): void {
+    clearTimeout(this.deadline)
+    this.controller.abort()
   }
 }
 
@@ -137,32 +218,35 @@ async function resolveProjectFile(filePath: string, projectRoot: string): Promis
 
 async function loadSpec(
   filePath: string,
-  fetchOptions: FetchFromUrlOptions,
+  budget: RemoteDocumentBudget,
   projectRoot?: string,
 ): Promise<any> {
   const safeFilePath = resourceForLogging(filePath)
   console.error(`Loading OpenAPI spec from: ${safeFilePath}`)
   try {
-    let api
-    const remoteHttpResolver = createSafeRemoteHttpResolver(fetchOptions)
-
-    if (isHttpUrl(filePath)) {
-      console.error(`Detected HTTP URL for spec: ${safeFilePath}`)
-      const content = await fetchFromUrl(filePath, fetchOptions)
-      api = parseDocumentContent(content, filePath)
-      assertOnlyHttpRefsInRemoteDocument(api, filePath)
-
-      api = await SwaggerParser.dereference(filePath, api as any, {
-        resolve: {
-          file: false,
-          http: remoteHttpResolver,
-        },
-      })
-    } else {
-      api = await SwaggerParser.dereference(filePath, {
-        resolve: {
-          // The parser uses this reader for both the root document and nested local references.
-          file: projectRoot
+    const readRemoteDocument = async (url: string, isReference: boolean) => {
+      const parsed = parseDocumentContent(await budget.read(url), url, isReference)
+      qualifyRemoteReferences(parsed, url)
+      return parsed
+    }
+    const remoteRoot = isHttpUrl(filePath)
+    const checked = new WeakMap<SwaggerParser.FileInfo, unknown>()
+    const remoteParser = {
+      order: 1,
+      allowEmpty: true,
+      canParse: (file: SwaggerParser.FileInfo) => checked.has(file),
+      async parse(file: SwaggerParser.FileInfo) {
+        // Unknown local extensions can cause SwaggerParser to try every parser.
+        if (!checked.has(file)) throw new Error('Expected a checked remote document')
+        return checked.get(file)
+      },
+    }
+    const options: SwaggerParser.Options = {
+      parse: { remote: remoteParser },
+      resolve: {
+        file: remoteRoot
+          ? false
+          : projectRoot
             ? {
                 async read(file) {
                   const localPath = /^file:/i.test(file.url)
@@ -172,11 +256,27 @@ async function loadSpec(
                 },
               }
             : undefined,
-          http: remoteHttpResolver,
+        http: {
+          order: 1,
+          canRead: (file) => isHttpUrl(file.url),
+          async read(file) {
+            checked.set(file, await readRemoteDocument(file.url, true))
+            // The paired parser consumes the checked value, including scalar and aliased values.
+            return ''
+          },
         },
-      })
+      },
     }
-
+    let api
+    if (remoteRoot) {
+      const document = await readRemoteDocument(filePath, false)
+      if (!document || typeof document !== 'object' || Array.isArray(document)) {
+        throw new Error('Expected an OpenAPI document object')
+      }
+      api = await SwaggerParser.dereference(filePath, document as any, options)
+    } else {
+      api = await SwaggerParser.dereference(filePath, options)
+    }
     validateOpenApiSpec(api)
     console.error(
       `Successfully loaded and dereferenced spec: ${api.info.title} v${api.info.version}`,
@@ -222,14 +322,14 @@ function validateOverlay(overlay: any): boolean {
 
 async function loadOverlay(
   filePath: string,
-  fetchOptions: FetchFromUrlOptions,
+  budget: RemoteDocumentBudget,
   projectRoot?: string,
 ): Promise<any> {
   const safeFilePath = resourceForLogging(filePath)
   console.error(`Loading overlay file: ${safeFilePath}`)
   try {
     const content = isHttpUrl(filePath)
-      ? await fetchFromUrl(filePath, fetchOptions)
+      ? await budget.read(filePath)
       : await fs.readFile(
           projectRoot ? await resolveProjectFile(filePath, projectRoot) : filePath,
           'utf-8',
@@ -259,22 +359,34 @@ export async function getProcessedOpenApi(specConfig?: SpecConfig): Promise<any>
     maxBytes: selectedSpec.fetchMaxBytes,
     allowPrivateUrls: selectedSpec.allowPrivateUrls,
   }
-  let baseApi = await loadSpec(selectedSpec.specPath, fetchOptions, selectedSpec.projectRoot)
+  const budget = new RemoteDocumentBudget(fetchOptions)
+  let baseApi
+  try {
+    baseApi = await loadSpec(selectedSpec.specPath, budget, selectedSpec.projectRoot)
 
-  if (selectedSpec.overlayPaths.length > 0) {
-    console.error(`Applying overlays...`)
-    const overlayApplier = new OverlayApplier()
-    for (const overlayPath of selectedSpec.overlayPaths) {
-      const overlayJson = await loadOverlay(overlayPath, fetchOptions, selectedSpec.projectRoot)
-      try {
-        baseApi = overlayApplier.apply(baseApi, overlayJson)
-        console.error(`Applied overlay: ${resourceForLogging(overlayPath)}`)
-      } catch (err) {
-        const detail = err instanceof Error ? err.message : String(err)
-        throw new Error(`Failed to apply overlay ${resourceForLogging(overlayPath)}: ${detail}`)
+    if (selectedSpec.overlayPaths.length > 0) {
+      console.error(`Applying overlays...`)
+      const overlayApplier = new OverlayApplier()
+      for (const overlayPath of selectedSpec.overlayPaths) {
+        const overlayJson = await loadOverlay(overlayPath, budget, selectedSpec.projectRoot)
+        try {
+          baseApi = overlayApplier.apply(baseApi, overlayJson)
+          console.error(`Applied overlay: ${resourceForLogging(overlayPath)}`)
+        } catch (err) {
+          const detail = err instanceof Error ? err.message : String(err)
+          throw new Error(`Failed to apply overlay ${resourceForLogging(overlayPath)}: ${detail}`)
+        }
       }
+      console.error('Overlays applied successfully.')
     }
-    console.error('Overlays applied successfully.')
+
+    budget.check()
+  } catch (err) {
+    // SwaggerParser wraps resolver errors. Preserve the graph limit that cancelled the load.
+    budget.check()
+    throw err
+  } finally {
+    budget.close()
   }
 
   if (!selectedSpec.targetApiBaseUrl && (!baseApi.servers || baseApi.servers.length === 0)) {

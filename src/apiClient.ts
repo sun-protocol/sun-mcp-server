@@ -1,8 +1,8 @@
 import type { ApiCallDetails, ApiClientResponse, ApiCredentials } from './types'
-import { readBoundedResponseText } from './utils/httpClient'
+import { fetchWithNetworkPolicy, readBoundedResponseText } from './utils/httpClient'
 import type { OpenAPIV3 } from 'openapi-types'
 import { safeErrorCode, safeUrlForLogging } from './utils/logging'
-import { isValidOpenApiPath, isValidPathParameter } from './utils/openApiPath'
+import { allowsLauncherRoute, isValidOpenApiPath, isValidPathParameter } from './utils/openApiPath'
 import { openApiSchemaToZod } from './utils/openApiZod'
 
 interface OutboundRequestState {
@@ -361,6 +361,17 @@ export async function executeApiCall(
     }
   }
 
+  if (
+    details.launcherFilter &&
+    !allowsLauncherRoute(details.launcherFilter, method, finalUrl.pathname)
+  ) {
+    return {
+      success: false,
+      statusCode: 403,
+      error: 'Request path is restricted by launcher policy',
+    }
+  }
+
   const effectiveHeaders: Record<string, string> = {
     Accept: 'application/json',
     ...headers,
@@ -418,7 +429,6 @@ export async function executeApiCall(
   console.error('Making HTTP request:', {
     method: method.toUpperCase(),
     origin: safeUrlForLogging(finalUrl.origin),
-    pathTemplate,
     queryParameterNames: parameters
       .filter((param) => param.in === 'query' && normalizedInput[param.name] !== undefined)
       .map((param) => param.name),
@@ -427,13 +437,17 @@ export async function executeApiCall(
   })
 
   try {
-    const response = await globalThis.fetch(requestUrl.toString(), {
-      method: method.toUpperCase(),
-      headers: requestState.headers,
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-      redirect: 'error',
-      signal: AbortSignal.timeout(timeoutMs),
-    })
+    const response = await fetchWithNetworkPolicy(
+      requestUrl,
+      {
+        method: method.toUpperCase(),
+        headers: requestState.headers,
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+        redirect: 'error',
+        signal: AbortSignal.timeout(timeoutMs),
+      },
+      details.publicOnly === true,
+    )
 
     const rawText = await readBoundedResponseText(response, 4 * 1024 * 1024)
     const data = parseResponseData(rawText, response.headers.get('content-type'))

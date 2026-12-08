@@ -21,6 +21,10 @@ export interface ToolFilterConfig {
   blacklist: string[]
 }
 
+export interface SpecToolFilter extends ToolFilterConfig {
+  launcher?: ToolFilterConfig
+}
+
 export interface SpecConfig {
   name?: string
   specPath: string
@@ -33,7 +37,7 @@ export interface SpecConfig {
   allowPrivateUrls?: boolean
   customHeaders: Record<string, string>
   disableXMcp: boolean
-  filter: ToolFilterConfig
+  filter: SpecToolFilter
   toolPrefix?: string
 }
 
@@ -63,7 +67,7 @@ export interface AppConfig {
   securityCredentials: Record<string, string>
   customHeaders: Record<string, string>
   disableXMcp: boolean
-  filter: ToolFilterConfig
+  filter: SpecToolFilter
   builtinFilter: ToolFilterConfig
 }
 
@@ -183,6 +187,29 @@ const resolvePathList = (input: unknown, baseDirectory: string): string[] => {
 }
 
 function parseCliArguments(rawArgv: readonly string[]) {
+  // Scan before yargs can render help or include a credential value in an error.
+  const credentialSources: Record<string, string> = {
+    authtoken: 'MCP_AUTH_TOKEN',
+    apikey: 'API_KEY',
+    securitycredentials: 'SECURITY_CREDENTIALS',
+    headers: 'CUSTOM_HEADERS',
+  }
+  for (const argument of rawArgv) {
+    if (!argument.startsWith('-')) continue
+    const option = argument
+      .split(/[=.]/, 1)[0]
+      .replace(/^-+(?:no-)?/, '')
+      .replace(/[-_]/g, '')
+      .toLowerCase()
+    if (Object.prototype.hasOwnProperty.call(credentialSources, option)) {
+      throw Object.assign(
+        new Error(
+          `Credential flags are disabled. Use ${credentialSources[option]} in the launcher environment or a trusted configuration file.`,
+        ),
+        { code: 'ERR_CREDENTIAL_ARGUMENT' },
+      )
+    }
+  }
   return yargs([...rawArgv])
     .option('config', {
       alias: 'c',
@@ -208,10 +235,6 @@ function parseCliArguments(rawArgv: readonly string[]) {
     .option('corsOrigins', {
       type: 'string',
       description: 'Comma-separated allowed origins for streamable HTTP CORS',
-    })
-    .option('authToken', {
-      type: 'string',
-      description: 'Bearer token(s) required for streamable HTTP MCP requests',
     })
     .option('allowUnauthenticatedHttp', {
       type: 'boolean',
@@ -245,16 +268,10 @@ function parseCliArguments(rawArgv: readonly string[]) {
       type: 'string',
       description: 'Comma-separated operationIds or URL paths to exclude',
     })
-    .option('apiKey', { type: 'string', description: 'API Key for the target API' })
     .option('securitySchemeName', {
       type: 'string',
       description: 'Name of the security scheme requiring the API Key',
     })
-    .option('securityCredentials', {
-      type: 'string',
-      description: 'JSON string containing security credentials',
-    })
-    .option('headers', { type: 'string', description: 'JSON string containing custom headers' })
     .option('disableXMcp', {
       type: 'boolean',
       description: 'Disable adding X-MCP: 1 header to all API requests',
@@ -407,13 +424,7 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
     '',
   )
   const mcpCorsOrigins = parsePatternList(corsOriginsRaw) ?? []
-  const authTokenRaw = getValueWithPriority<unknown>(
-    argv.authToken,
-    envValues.authToken,
-    jsonConfig.authToken,
-    '',
-  )
-  const mcpAuthTokens = parseAuthTokens(authTokenRaw)
+  const mcpAuthTokens = parseAuthTokens(envValues.authToken ?? jsonConfig.authToken)
   const mcpAllowUnauthenticatedHttp = getValueWithPriority(
     argv.allowUnauthenticatedHttp,
     envValues.allowUnauthenticatedHttp,
@@ -480,7 +491,7 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
     jsonConfig.blacklist,
     '',
   )
-  const apiKey = getValueWithPriority(argv.apiKey, envValues.apiKey, jsonConfig.apiKey, '')
+  const apiKey = getValueWithPriority(undefined, envValues.apiKey, jsonConfig.apiKey, '')
   const securitySchemeName = getValueWithPriority(
     argv.securitySchemeName,
     envValues.securitySchemeName,
@@ -504,12 +515,12 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
       'Invalid configuration: securitySchemeName (SECURITY_SCHEME_NAME) is required when apiKey (API_KEY) is set',
     )
   }
-  const explicitCredentials = argv.securityCredentials ?? envValues.securityCredentials
+  const explicitCredentials = envValues.securityCredentials
   const securityCredentials = parseStringMap(
     explicitCredentials ?? jsonConfig.securityCredentials,
     'securityCredentials',
   )
-  const explicitHeaders = argv.headers ?? envValues.headers
+  const explicitHeaders = envValues.headers
   const customHeaders = {
     ...customHeadersFromEnv,
     ...parseStringMap(explicitHeaders ?? jsonConfig.headers, 'headers'),
@@ -520,15 +531,9 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
     envValues.targetUrl &&
     URL.parse(argv.targetUrl)?.origin !== URL.parse(envValues.targetUrl)?.origin &&
     hasOutboundApiCredentials({
-      apiKey: argv.apiKey === undefined ? envValues.apiKey : undefined,
-      securityCredentials:
-        argv.securityCredentials === undefined
-          ? parseStringMap(envValues.securityCredentials, 'securityCredentials')
-          : undefined,
-      customHeaders: {
-        ...customHeadersFromEnv,
-        ...(argv.headers === undefined ? parseStringMap(envValues.headers, 'headers') : {}),
-      },
+      apiKey: envValues.apiKey,
+      securityCredentials: parseStringMap(envValues.securityCredentials, 'securityCredentials'),
+      customHeaders: { ...customHeadersFromEnv, ...parseStringMap(envValues.headers, 'headers') },
     })
   ) {
     throw new Error(
@@ -545,7 +550,7 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
     discoveredProject &&
     !explicitCliOrEnvTargetUrl &&
     hasOutboundApiCredentials({
-      apiKey: argv.apiKey ?? envValues.apiKey,
+      apiKey: envValues.apiKey,
       securityCredentials: parseStringMap(explicitCredentials, 'securityCredentials'),
       customHeaders: { ...customHeadersFromEnv, ...parseStringMap(explicitHeaders, 'headers') },
     })
@@ -562,6 +567,24 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
   const globalWhitelistPatterns = parseWhitelist(whitelist)
   const globalBlacklistPatterns = parsePatternList(blacklist) || []
 
+  // A discovered file can narrow its own operations; it cannot replace launcher policy.
+  const launcherWhitelist = argv.whitelist ?? envValues.whitelist
+  const launcherBlacklist = argv.blacklist ?? envValues.blacklist
+  const launcher =
+    discoveredProject && (launcherWhitelist !== undefined || launcherBlacklist !== undefined)
+      ? {
+          whitelist:
+            launcherWhitelist === undefined ? null : (parsePatternList(launcherWhitelist) ?? []),
+          blacklist: parsePatternList(launcherBlacklist) ?? [],
+        }
+      : undefined
+  const fileFilter: SpecToolFilter = {
+    whitelist: discoveredProject ? parseWhitelist(jsonConfig.whitelist) : globalWhitelistPatterns,
+    blacklist: discoveredProject
+      ? (parsePatternList(jsonConfig.blacklist) ?? [])
+      : globalBlacklistPatterns,
+    ...(launcher && { launcher }),
+  }
   const fileSpecEntries = hasMultiSpecsInJson
     ? jsonConfig.specs.filter(
         (specEntry: any) =>
@@ -628,8 +651,9 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
           },
           disableXMcp: resolvedDisableXMcp,
           filter: {
-            whitelist: parseWhitelist(specEntry.whitelist) ?? globalWhitelistPatterns,
-            blacklist: parsePatternList(specEntry.blacklist) ?? globalBlacklistPatterns,
+            ...fileFilter,
+            whitelist: parseWhitelist(specEntry.whitelist) ?? fileFilter.whitelist,
+            blacklist: parsePatternList(specEntry.blacklist) ?? fileFilter.blacklist,
           },
           toolPrefix: typeof specEntry.toolPrefix === 'string' ? specEntry.toolPrefix : undefined,
         }
@@ -644,10 +668,7 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
           ...fetchConfig,
           customHeaders,
           disableXMcp,
-          filter: {
-            whitelist: globalWhitelistPatterns,
-            blacklist: globalBlacklistPatterns,
-          },
+          filter: fileFilter,
         },
       ]
 
@@ -685,8 +706,7 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
     fileTarget &&
     URL.parse(fileTarget)?.origin !== URL.parse(explicitCliOrEnvTargetUrl)?.origin &&
     hasOutboundApiCredentials({
-      apiKey:
-        argv.apiKey === undefined && envValues.apiKey === undefined ? jsonConfig.apiKey : undefined,
+      apiKey: envValues.apiKey === undefined ? jsonConfig.apiKey : undefined,
       securityCredentials: explicitCredentials === undefined ? securityCredentials : undefined,
       customHeaders:
         explicitHeaders === undefined ? parseStringMap(jsonConfig.headers, 'headers') : undefined,
@@ -723,10 +743,7 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
     securityCredentials,
     customHeaders,
     disableXMcp: isMultiSpecDeployment ? disableXMcp : resolvedSpecConfigs[0].disableXMcp,
-    filter: {
-      whitelist: resolvedSpecConfigs[0].filter.whitelist,
-      blacklist: resolvedSpecConfigs[0].filter.blacklist,
-    },
+    filter: resolvedSpecConfigs[0].filter,
     builtinFilter: {
       whitelist: globalWhitelistPatterns,
       blacklist: globalBlacklistPatterns,

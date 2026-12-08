@@ -1,6 +1,9 @@
 import { z } from 'zod'
+import { TRX_ADDRESS } from '@sun-protocol/sun-kit'
 import {
+  defaultLiquidityMinimum,
   defineSunswapTool,
+  instanceWalletAddress,
   optionalAbiParam,
   optionalDeadlineParam,
   optionalUnsignedIntParam,
@@ -9,9 +12,11 @@ import {
   type SunswapToolsDeps,
 } from './shared'
 import {
+  abiAddress,
   resolveAndValidateOptionalRecipient,
   resolveSwapNetwork,
   validateAllowedV2Router,
+  validateRouterAbi,
 } from './swapValidation'
 
 const V2_DEADLINE_DESC =
@@ -29,8 +34,14 @@ export function createV2Tools({ kit }: SunswapToolsDeps) {
         abi: optionalAbiParam(),
         tokenA: z.string().describe('Token A contract address.'),
         tokenB: z.string().describe('Token B contract address.'),
-        amountADesired: z.string().describe('Desired amount of token A (raw units).'),
-        amountBDesired: z.string().describe('Desired amount of token B (raw units).'),
+        amountADesired: z
+          .string()
+          .regex(/^\d+$/)
+          .describe('Desired amount of token A (raw units).'),
+        amountBDesired: z
+          .string()
+          .regex(/^\d+$/)
+          .describe('Desired amount of token B (raw units).'),
         amountAMin: optionalUnsignedIntParam(
           'Minimum amount of token A to add. If omitted, defaults to amountADesired with a 5% slippage buffer.',
         ),
@@ -53,7 +64,46 @@ export function createV2Tools({ kit }: SunswapToolsDeps) {
           input.routerAddress,
         )
         const to = await resolveAndValidateOptionalRecipient(kit.wallet, input.to)
-        return kit.addLiquidityV2({ ...input, network, routerAddress, to })
+        const recipient = to ?? (await instanceWalletAddress(kit.wallet))
+        const deadline = input.deadline ?? Math.floor(Date.now() / 1000) + 1800
+        const sides = [
+          { token: input.tokenA, desired: input.amountADesired, minimum: input.amountAMin },
+          { token: input.tokenB, desired: input.amountBDesired, minimum: input.amountBMin },
+        ].map(({ token, desired, minimum }) => {
+          const min = minimum ?? defaultLiquidityMinimum(desired)
+          if (BigInt(desired) <= 0n || BigInt(min) > BigInt(desired)) {
+            throw new Error('Desired amounts must be positive and cover their minimums.')
+          }
+          return { token, address: abiAddress(token), desired, min }
+        })
+        const [a, b] = sides
+        if (a.address === b.address) throw new Error('Liquidity requires two different tokens.')
+        const nativeAddress = abiAddress(TRX_ADDRESS)
+        const native = sides.find((side) => side.address === nativeAddress)
+        const tokens = sides.filter((side) => side.address !== nativeAddress)
+        const functionName = native ? 'addLiquidityETH' : 'addLiquidity'
+        const abi = validateRouterAbi(input.abi, functionName)
+        // Pass both original caps to the router. SunKit.addLiquidityV2 shrinks them using spot reserves.
+        const args = native
+          ? [tokens[0].token, tokens[0].desired, tokens[0].min, native.min, recipient, deadline]
+          : [a.token, b.token, a.desired, b.desired, a.min, b.min, recipient, deadline]
+
+        for (const token of tokens) {
+          await kit.ensureTokenAllowance({
+            network,
+            spender: routerAddress,
+            tokenAddress: token.token,
+            requiredAmount: token.desired,
+          })
+        }
+        return kit.sendContractTx({
+          network,
+          address: routerAddress,
+          functionName,
+          args,
+          abi,
+          value: native?.desired,
+        })
       },
     }),
 

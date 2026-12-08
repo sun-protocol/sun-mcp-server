@@ -134,42 +134,30 @@ Example:
 
 ```bash
 export TRON_NETWORK=mainnet
-export TRON_GRID_API_KEY="<YOUR_TRONGRID_API_KEY_HERE>"
 export TRON_RPC_URL=https://api.trongrid.io
 ```
 
 **stdio** — the MCP client spawns and manages the server process automatically. No manual server management needed.
 
 ```bash
-# Read-only (no wallet)
 claude mcp add sun-mcp-server sun-mcp-server
-
-# With wallet and runtime settings
-claude mcp add sun-mcp-server sun-mcp-server \
-  -e AGENT_WALLET_PRIVATE_KEY=your_private_key
 ```
 
-Environment variables passed via `-e` are injected into the server process. Claude starts the server when it needs SUN.IO tools, and stops it when done.
+For wallet-backed tools, supply the wallet configuration to the client process through your secret manager. The client starts the server as a child process.
 
 > You can also skip the global install and use `npx`:
 > ```bash
 > claude mcp add sun-mcp-server -- npx -y @sun-protocol/sun-mcp-server
 > ```
 
-**Streamable HTTP** — run a persistent HTTP server, useful for sharing one endpoint across a team or deploying in Docker / Kubernetes. Streamable HTTP enforces Bearer token authentication by default (`MCP_AUTH_TOKEN` / `--authToken`).
+**Streamable HTTP** — run a persistent HTTP server, useful for sharing one endpoint across a team or deploying in Docker / Kubernetes. Set `MCP_AUTH_TOKEN` through the launcher's secret manager before starting the server. Configure the Bearer header in the client's protected HTTP settings.
 
 ```bash
-# Start the server with Bearer authentication
-MCP_AUTH_TOKEN="replace-with-strong-secret" \
-  sun-mcp-server --transport streamable-http --host 127.0.0.1 --port 8080 --mcpPath /
-
-# Register it with your MCP client
-claude mcp add --transport http sun-mcp-server http://127.0.0.1:8080/ \
-  --header "Authorization: Bearer replace-with-strong-secret"
+sun-mcp-server --transport streamable-http --host 127.0.0.1 --port 8080 --mcpPath /
 ```
 
 > For public, credential-free read-only hosting only (no wallet, no API credentials, no write tools), you may explicitly opt in with `MCP_ALLOW_UNAUTHENTICATED_HTTP=true` and `MCP_READ_ONLY=true`. Unauthenticated HTTP startup is strictly rejected whenever a wallet, outbound API credentials, or write tools are enabled.
-> Anonymous HTTP accepts the bundled `User-Agent: OpenAPI-MCP-Client/1.0` header. For other configured upstream headers, URL userinfo, or fixed query parameters on an upstream URL, use Bearer-authenticated HTTP or stdio. Clients can still pass ordinary OpenAPI query parameters to public read tools.
+> Anonymous HTTP accepts the bundled `User-Agent: OpenAPI-MCP-Client/1.0` header. Anonymous deployments require a root upstream base URL, such as `https://api.example.com`. For other configured upstream headers, non-root base paths, URL userinfo, or fixed query parameters on an upstream URL, use Bearer-authenticated HTTP or stdio. Clients can still pass ordinary OpenAPI query parameters to public read tools.
 
 Without `--config` or `CONFIG_FILE`, the CLI checks `openapi-mcp.json`, `.openapi-mcp.json`,
 and `config.json` in the working directory, in that order, before falling back to the bundled
@@ -178,7 +166,7 @@ and `config.json` in the working directory, in that order, before falling back t
 uses `stdio`; the Docker image explicitly overrides it with `MCP_TRANSPORT=streamable-http`.
 When the configured MCP path is `/` or `/mcp`, both URLs are accepted.
 
-The CLI uses the environment supplied by its launcher. To use a trusted environment file, start Node with `--env-file=/absolute/path/to/.env`. For HTTP with a project configuration, select the trusted file explicitly with `--config` or `CONFIG_FILE`. Automatically discovered project configurations use stdio and may load local OpenAPI files only within the project directory. When using automatic project discovery with host API credentials, set `--targetUrl` or `TARGET_API_BASE_URL` in the launcher.
+The CLI reads Bearer tokens, API keys, security credentials, and custom headers from the launcher environment (`MCP_AUTH_TOKEN`, `API_KEY`, `SECURITY_CREDENTIALS`, `CUSTOM_HEADERS`) or a trusted configuration file. It rejects raw credential flags. Inject secrets through the launcher's secret manager or a protected file to keep them out of process arguments and shell history. To use a trusted environment file, start Node with `--env-file=/absolute/path/to/.env`. For HTTP with a project configuration, select the trusted file explicitly with `--config` or `CONFIG_FILE`. Automatically discovered project configurations use stdio and may load local OpenAPI files only within the project directory. When using automatic project discovery with host API credentials, set `--targetUrl` or `TARGET_API_BASE_URL` in the launcher. Launcher filters also constrain each auto-discovered spec. Use method and upstream path patterns such as `GET:/apiv2/pools` to authorize routes. Operation IDs and tool aliases come from the project.
 
 > For external access (e.g. from other machines or containers), bind to `0.0.0.0` instead of `127.0.0.1` and always configure `MCP_AUTH_TOKEN`.
 
@@ -187,11 +175,8 @@ The CLI uses the environment supplied by its launcher. To use a trusted environm
 ```bash
 docker build -t sun-mcp-server:local .
 docker run --rm -p 8080:8080 \
-  -e MCP_AUTH_TOKEN="replace-with-strong-secret" \
+  -e MCP_AUTH_TOKEN \
   sun-mcp-server:local
-
-claude mcp add --transport http sun-mcp-server http://127.0.0.1:8080/ \
-  --header "Authorization: Bearer replace-with-strong-secret"
 ```
 
 The image includes the bundled OpenAPI specification and a protocol-level health check.
@@ -384,7 +369,7 @@ Both tools are read-only and do not require a wallet.
 
 Key tools:
 
-- `sunswap_swap` — automatic routing. In SunKit 1.2.0 the Universal Router branch uses the output asset from the quote without verifying it against the requested token. A faulty quote can result in a different asset. Use `sunswap_swap_exact_input` when a fixed route is required.
+- `sunswap_swap` — automatic routing. **Open issue in SunKit 1.2.0.** The Universal Router branch uses the output asset from the quote without verifying it against the requested token. A faulty quote can result in a different asset. Use `sunswap_swap_exact_input` when a fixed route is required.
 - `sunswap_swap_exact_input` — execute an exact-input swap via the smart router
 
 Swap tools can operate in:
@@ -447,7 +432,7 @@ The higher-level SUNSwap tools automatically compute or fill in parameters so th
 **Swap tools:**
 
 - `sunswap_swap` handles route discovery, quoting, and execution as one operation
-- `sunswap_swap_exact_input` accepts a pre-computed route or finds the best one automatically
+- `sunswap_swap_exact_input` executes the explicit router and route arguments supplied by the caller
 
 This reduces client-side orchestration and keeps the MCP interface simpler than raw contract calls.
 

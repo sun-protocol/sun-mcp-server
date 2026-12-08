@@ -66,6 +66,11 @@ export const optionalUnsignedIntParam = (description: string) =>
     .optional()
     .describe(description)
 
+export function defaultLiquidityMinimum(desired: string): string {
+  // Round up so the integer minimum guarantees at least 95% of the desired amount.
+  return ((BigInt(desired) * 95n + 99n) / 100n).toString()
+}
+
 export const optionalSlippageParam = (description: string) =>
   z.number().min(0).lt(1).optional().describe(description)
 

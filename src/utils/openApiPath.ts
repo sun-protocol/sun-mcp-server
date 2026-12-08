@@ -1,3 +1,6 @@
+import { minimatch } from 'minimatch'
+import type { ToolFilterConfig } from '../config'
+
 // Compare structural characters without rewriting the path sent to the upstream.
 // %25 can wrap a percent escape when a path parameter is serialized.
 const dotSegment = /^(?:\.|%(?:25)*2e){1,2}$/i
@@ -19,4 +22,34 @@ export function isValidPathParameter(value: string): boolean {
     !encodedSeparator.test(value) &&
     !dotSegment.test(value)
   )
+}
+
+/** Match the same launcher policy before registration and after parameter substitution. */
+export function allowsLauncherRoute(
+  filter: ToolFilterConfig,
+  method: string,
+  path: string,
+): boolean {
+  const isRouteRule = (pattern: string) => pattern.includes(':/')
+  if (!filter.whitelist && !filter.blacklist.some(isRouteRule)) return true
+  // Different upstream routers can interpret encoded separators, matrix parameters or
+  // repeated slashes differently. A discovered spec cannot use these to select a route.
+  if (!isValidOpenApiPath(path) || /[?#;]/.test(path) || path.includes('//')) return false
+  let decoded: string
+  let encoded: string
+  try {
+    // Decode once for matching. Reject encoded routing delimiters and nested escapes.
+    if (/%(?:2f|5c|3f|23|3b|25)/i.test(path)) return false
+    decoded = decodeURIComponent(path)
+    encoded = encodeURI(decoded)
+  } catch {
+    return false
+  }
+  if (/[\p{Cc}]/u.test(decoded)) return false
+  const methodPrefix = `${method.toUpperCase()}:`
+  const routes = [methodPrefix + decoded, methodPrefix + encoded]
+  const matches = (pattern: string) =>
+    isRouteRule(pattern) &&
+    routes.some((route) => minimatch(route, pattern, { nonegate: true, dot: true }))
+  return !filter.blacklist.some(matches) && (!filter.whitelist || filter.whitelist.some(matches))
 }

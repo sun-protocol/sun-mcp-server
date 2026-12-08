@@ -525,9 +525,9 @@ Decrease liquidity of an existing SUNSWAP V4 position. Withdrawn tokens are sent
 | `token0` | 是 | Token0 contract address (base58). Required for pool lookup. |
 | `token1` | 是 | Token1 contract address (base58). Required for pool lookup. |
 | `fee` | 否 | Pool fee tier for lookup. Defaults to 500. |
-| `amount0Min` | 否 | Minimum token0 to receive. Defaults to 0 with slippage applied. |
-| `amount1Min` | 否 | Minimum token1 to receive. Defaults to 0 with slippage applied. |
-| `slippage` | 否 | Slippage as a fraction below 1 (0.005 = 0.5%, 0.05 = 5%). Values from 1 to below 100 are percentage points (1 = 1%, 5 = 5%). Defaults to 5%. |
+| `amount0Min` | 否 | Hard minimum for the supplied token0, in raw units. At least one minimum must be positive. |
+| `amount1Min` | 否 | Hard minimum for the supplied token1, in raw units. At least one minimum must be positive. |
+| `slippage` | 否 | Accepted for compatibility. Withdrawal minimums are used exactly as supplied. |
 | `deadline` | 否 | Unix timestamp deadline. Defaults to now + 30 minutes. |
 
 ### sunswap_v4_collect

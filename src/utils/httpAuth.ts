@@ -157,7 +157,7 @@ export function assertHttpTransportSecurityPolicy(input: HttpSecurityPolicyInput
 
   if (!input.allowUnauthenticatedHttp) {
     throw new Error(
-      'Streamable HTTP transport requires authentication by default. Configure MCP_AUTH_TOKEN (or --authToken), or explicitly set MCP_ALLOW_UNAUTHENTICATED_HTTP=true ONLY for public read-only deployments.',
+      'Streamable HTTP transport requires authentication by default. Configure MCP_AUTH_TOKEN, or explicitly set MCP_ALLOW_UNAUTHENTICATED_HTTP=true ONLY for public read-only deployments.',
     )
   }
 

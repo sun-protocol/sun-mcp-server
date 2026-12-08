@@ -1,6 +1,7 @@
 import type { JSONSchema7 } from 'json-schema'
 import type { OpenAPIV3 } from 'openapi-types'
 import type { z } from 'zod'
+import type { ToolFilterConfig } from './config'
 
 export interface MappedTool {
   mcpToolDefinition: McpToolDefinition
@@ -23,7 +24,9 @@ export interface ApiCredentials {
 }
 
 export interface ApiCallDetails {
+  launcherFilter?: ToolFilterConfig
   credentials?: ApiCredentials
+  publicOnly?: boolean
   method: string
   pathTemplate: string
   serverUrl: string

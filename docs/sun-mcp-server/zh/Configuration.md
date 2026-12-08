@@ -22,6 +22,10 @@ OpenAPI 规范和 overlay 的相对路径以最终选中的配置文件所在目
 
 过滤规则重叠时，拒绝规则优先。替换内置规范会同时清除内置目标地址。配置 `SECURITY_SCHEME_NAME` 时，`API_KEY` 仅作用于该鉴权方案；全局凭据仅发往配置绑定的源站。
 
+自动发现的项目配置可进一步限制启动器允许的操作。启动器白名单按 HTTP 方法和完整上游路径匹配，包括目标基址的路径前缀，例如 `GET:/v1/pools`。参数化路径使用 `GET:/v1/pools/*` 等规则，工具注册和参数代入后都会检查。此模式下，操作 ID 或别名不能单独授权 OpenAPI 路由，名称黑名单仍会屏蔽匹配的操作 ID 和最终工具名。屏蔽特定端点时请使用方法及路径，以免规范改名后失效。受路由规则约束的路径必须无歧义，含编码后的路由分隔符、嵌套编码、分号、查询串、片段或重复斜杠的路径会被拒绝。
+
+将 `MCP_AUTH_TOKEN`、`API_KEY`、`SECURITY_CREDENTIALS`、`CUSTOM_HEADERS` 通过密钥管理器注入启动器环境，或通过 `--config` 指定受保护的 JSON 文件，字段分别为 `authToken`、`apiKey`、`securityCredentials`、`headers`。CLI 会拒绝直接传入这些凭据的参数。
+
 ### 环境变量
 
 | 变量 | 说明 | 默认值 |
@@ -41,10 +45,16 @@ OpenAPI 规范和 overlay 的相对路径以最终选中的配置文件所在目
 | `MCP_BLACKLIST_OPERATIONS` | 屏蔽的 OpenAPI 与 `sunswap_*` 工具（逗号分隔，支持通配符） | （无） |
 | `CUSTOM_HEADERS` | 自定义请求头（JSON 格式） | |
 | `TARGET_API_TIMEOUT_MS` | API 请求超时（毫秒） | |
+| `FETCH_MAX_BYTES` | 单个远程文档响应体的解码后字节上限 | `2097152` |
+| `FETCH_TIMEOUT_MS` | 单个远程文档的读取时限，含重定向及响应体读取（毫秒） | `10000` |
 
-`streamable-http` 默认强制要求 `MCP_AUTH_TOKEN`（或 `--authToken`）并进行常量时间摘要比对；监听本机回环地址（`127.0.0.1` / `localhost` / `::1`）时同时校验 `Host` 头以阻断 DNS Rebinding。仅当显式设置 `MCP_ALLOW_UNAUTHENTICATED_HTTP=true` 且不存在钱包、下游 API 鉴权凭证及任何写工具时才允许无认证启动。未配置钱包或开启 `MCP_READ_ONLY=true` 时，链上写工具会自动从 `tools/list` 中裁剪隐藏。
+每个 OpenAPI 规范最多读取 32 份远程文档，同时最多读取 4 份。远程根规范、外部引用和 overlay 共用 8 MiB 的解码后响应体额度，总时限 30 秒，从首次远程读取开始计时。单文档字节上限或超时若高于对应总额度，该项总额度取配置的较大值。
 
-匿名 HTTP 要求显式指定公开上游。配置自定义 TRON RPC 时必须启用 HTTP 认证。每个实例最多同时处理 64 个 HTTP MCP 请求，满载时返回 503（`/healthz` 存活探针不受影响）。
+`streamable-http` 默认强制要求 `MCP_AUTH_TOKEN`并进行常量时间摘要比对；监听本机回环地址（`127.0.0.1` / `localhost` / `::1`）时同时校验 `Host` 头以阻断 DNS Rebinding。仅当显式设置 `MCP_ALLOW_UNAUTHENTICATED_HTTP=true` 且不存在钱包、下游 API 鉴权凭证及任何写工具时才允许无认证启动。未配置钱包或开启 `MCP_READ_ONLY=true` 时，链上写工具会自动从 `tools/list` 中裁剪隐藏。
+
+匿名 HTTP 要求显式指定公开上游，基址只能使用根路径，例如 `https://api.example.com`。配置自定义 TRON RPC 时必须启用 HTTP 认证。每个实例最多同时处理 64 个 HTTP MCP 请求，满载时返回 503（`/healthz` 存活探针不受影响）。
+
+这些请求合计最多同时执行 64 个工具调用。即使客户端断开连接，已启动的调用也会占用名额，直到处理完成。仅允许访问公网的出站请求会在建立连接时校验解析出的 IP 并直连目标。使用出站代理的部署需要为这类请求开放直连出口。
 
 HTTP MCP 请求体上限为 1 MiB，包括 chunked 请求；每个 batch 最多包含 100 条消息。HTTP 和 stdio 的工具参数在 schema 校验前限制为总计 10,000 个数组元素和对象键，超限请求需拆分为较小的调用。OpenAPI overlay 合并会拒绝基础文档或 overlay 中的 `__proto__` 键。
 

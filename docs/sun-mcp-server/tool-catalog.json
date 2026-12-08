@@ -1545,17 +1545,17 @@
         {
           "name": "amount0Min",
           "required": false,
-          "description": "Minimum token0 to receive. Defaults to 0 with slippage applied."
+          "description": "Hard minimum for the supplied token0, in raw units. At least one minimum must be positive."
         },
         {
           "name": "amount1Min",
           "required": false,
-          "description": "Minimum token1 to receive. Defaults to 0 with slippage applied."
+          "description": "Hard minimum for the supplied token1, in raw units. At least one minimum must be positive."
         },
         {
           "name": "slippage",
           "required": false,
-          "description": "Slippage as a fraction below 1 (0.005 = 0.5%, 0.05 = 5%). Values from 1 to below 100 are percentage points (1 = 1%, 5 = 5%). Defaults to 5%."
+          "description": "Accepted for compatibility. Withdrawal minimums are used exactly as supplied."
         },
         {
           "name": "deadline",

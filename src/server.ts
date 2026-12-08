@@ -141,6 +141,8 @@ function handleStatelessPost(
 ) {
   const dispatch = transport.onmessage
   const cancelled = new Set<RequestId>()
+  const requestIds = new Set<RequestId>()
+  const duplicateIds = new Set<RequestId>()
   transport.onmessage = (message, extra) => {
     if (isJSONRPCNotification(message) && message.method === 'notifications/cancelled') {
       const notice = CancelledNotificationSchema.safeParse(message)
@@ -149,13 +151,21 @@ function handleStatelessPost(
       return
     }
     if (isJSONRPCRequest(message)) {
+      if (requestIds.has(message.id)) {
+        duplicateIds.add(message.id)
+        return
+      }
+      requestIds.add(message.id)
       queueMicrotask(() => {
-        if (message.method !== 'initialize' && cancelled.has(message.id)) {
+        const duplicate = duplicateIds.has(message.id)
+        if (duplicate || (message.method !== 'initialize' && cancelled.has(message.id))) {
           void transport
             .send({
               jsonrpc: '2.0',
               id: message.id,
-              error: { code: -32000, message: 'Request cancelled' },
+              error: duplicate
+                ? { code: -32600, message: 'Duplicate request ID in batch' }
+                : { code: -32000, message: 'Request cancelled' },
             })
             .catch((error: Error) => transport.onerror?.(error))
         } else {
@@ -266,7 +276,9 @@ function compileToolRegistry(
   deps: { api: SunAPI; kit: SunKit },
   policyOptions: ServerPolicyOptions,
   logRegistrations: boolean,
+  maxConcurrentToolCalls = Infinity,
 ): CompiledToolRegistry {
+  let activeToolCalls = 0
   let hasWriteTools = false
   const registeredToolNames = new Set<string>()
   const compiledTools: CompiledTool[] = []
@@ -289,7 +301,15 @@ function compileToolRegistry(
       description: definition.description,
       inputSchema: (definition.inputSchema || {}) as z.ZodRawShape,
       protocolAnnotations: toProtocolAnnotations(definition.annotations),
-      handler: async (toolParams: any) => handler(toolParams),
+      handler: async (toolParams: any) => {
+        if (activeToolCalls >= maxConcurrentToolCalls) return toToolErrorResult('Server is busy')
+        activeToolCalls++
+        try {
+          return await handler(toolParams)
+        } finally {
+          activeToolCalls--
+        }
+      },
     })
 
     if (logRegistrations) {
@@ -479,13 +499,15 @@ export async function startServer(customConfig?: AppConfig): Promise<RunningServ
           isPrivateOrLocalHost(target.hostname) ||
           target.username ||
           target.password ||
+          target.pathname !== '/' ||
           target.search ||
           apiCallDetails.pathTemplate.includes('?')
         ) {
           throw new Error(
-            'Anonymous HTTP requires explicitly configured public upstream URLs without credentials or fixed query parameters.',
+            'Anonymous HTTP requires explicitly configured public upstream URLs with a root base path and no credentials or fixed query parameters.',
           )
         }
+        apiCallDetails.publicOnly = true
       }
     }
     mappedTools = mappedTools.concat(mapped)
@@ -526,6 +548,7 @@ export async function startServer(customConfig?: AppConfig): Promise<RunningServ
     { api, kit },
     policyOptions,
     activeConfig.transport !== 'streamable-http',
+    activeConfig.transport === 'streamable-http' ? MAX_CONCURRENT_HTTP_REQUESTS : Infinity,
   )
   const serverInfo = resolveServerInfo(primarySpec, activeConfig.specConfigs.length)
 

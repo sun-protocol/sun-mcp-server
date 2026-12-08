@@ -489,13 +489,97 @@ describe('packaged CLI', () => {
     }
   })
 
-  it('redacts URL userinfo and query tokens from configuration logs', () => {
+  it('intersects discovered file and launcher filters against the final route and tool name', () => {
     const { loadConfig } = require('../../src/config') as typeof import('../../src/config')
-    const resource = 'https://viewer:fixture@docs.example/public/spec.json?token=fixture'
+    const { mapOpenApiToMcpTools } =
+      require('../../src/mcpMapper') as typeof import('../../src/mcpMapper')
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'sun-mcp-filter-'))
+    try {
+      const spec = 'fixture.json'
+      const file = path.join(cwd, 'config.json')
+      fs.writeFileSync(
+        file,
+        JSON.stringify({
+          targetUrl: 'https://api.example.test/v1',
+          specs: [
+            { spec, whitelist: ['*'], blacklist: ['fileHidden'], toolPrefix: 'prefix_' },
+            { spec, whitelist: [] },
+          ],
+        }),
+      )
+      const doc = {
+        paths: {
+          '/public/ok': { get: { operationId: 'read' }, post: { operationId: 'read' } },
+          '/public/denied': { get: { operationId: 'read' } },
+          '/public/alias': { get: { operationId: 'another', 'x-mcp': { name: 'hiddenAlias' } } },
+          '/public/prefix': { get: { operationId: 'hiddenName' } },
+          '/public/file': { get: { operationId: 'fileHidden' } },
+          '/elsewhere': { get: { operationId: 'read' } },
+        },
+      }
+      const map = (argv: string[], env: NodeJS.ProcessEnv = {}) =>
+        loadConfig({ argv, env, cwd, logSummary: false }).specConfigs.flatMap((cfg) =>
+          mapOpenApiToMcpTools(doc, cfg),
+        )
+      const exposed = map(['--whitelist', 'GET:/v1/public/*,read'], {
+        MCP_BLACKLIST_OPERATIONS: 'GET:/v1/public/denied,hiddenAlias,prefix_hiddenName',
+      })
+      expect(
+        exposed.map((tool) => [
+          tool.mcpToolDefinition.name,
+          tool.apiCallDetails.method,
+          tool.apiCallDetails.pathTemplate,
+        ]),
+      ).toEqual([['prefix_read', 'GET', '/public/ok']])
+      expect(map(['--whitelist', 'read'])).toHaveLength(0)
+      expect(map(['--whitelist', 'GET:/public/*'])).toHaveLength(0)
+      expect(map([]).length).toBeGreaterThan(1)
+
+      fs.writeFileSync(
+        file,
+        JSON.stringify({ spec, whitelist: ['read'], targetUrl: 'https://api.example.test' }),
+      )
+      expect(map(['--whitelist', 'GET:/public/file'])).toHaveLength(0)
+      expect(map(['--config', file, '--whitelist', 'read']).length).toBeGreaterThan(1)
+    } finally {
+      fs.rmSync(cwd, { recursive: true, force: true })
+    }
+  })
+
+  it.each([
+    ['--authToken', 'MCP_AUTH_TOKEN'],
+    ['--auth-token', 'MCP_AUTH_TOKEN'],
+    ['--apiKey', 'API_KEY'],
+    ['--api-key', 'API_KEY'],
+    ['--securityCredentials', 'SECURITY_CREDENTIALS'],
+    ['--security-credentials', 'SECURITY_CREDENTIALS'],
+    ['--headers', 'CUSTOM_HEADERS'],
+    ['--headers.Authorization', 'CUSTOM_HEADERS'],
+  ])('rejects %s before parser output and identifies the environment channel', (flag, source) => {
+    const { loadConfig } = require('../../src/config') as typeof import('../../src/config')
+    const options = { cwd: projectRoot, env: {}, logSummary: false }
+    const logger = jest.spyOn(console, 'error')
+    logger.mockClear()
+    for (const argv of [
+      [flag, 'synthetic-value'],
+      ['--help', `${flag}=synthetic-value`],
+    ]) {
+      expect(() => loadConfig({ ...options, argv })).toThrow(source)
+      expect(() => loadConfig({ ...options, argv })).not.toThrow(/synthetic-value/)
+    }
+    expect(logger).not.toHaveBeenCalled()
+  })
+
+  it('redacts URL userinfo, path and query tokens from configuration logs', () => {
+    const { loadConfig } = require('../../src/config') as typeof import('../../src/config')
+    const resource =
+      'HTTPS://viewer:fixture@docs.example/signed-path-fixture/spec.json?token=fixture'
     const logger = jest.spyOn(console, 'error')
     try {
       loadConfig({ argv: ['--spec', resource, '--overlays', resource], cwd: projectRoot, env: {} })
-      expect(JSON.stringify(logger.mock.calls)).not.toMatch(/viewer:fixture|token=fixture/)
+      expect(JSON.stringify(logger.mock.calls)).not.toMatch(
+        /viewer:fixture|token=fixture|signed-path-fixture/,
+      )
     } finally {
       logger.mockClear()
     }

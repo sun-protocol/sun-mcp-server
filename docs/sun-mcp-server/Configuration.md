@@ -23,6 +23,10 @@ In a spec entry, `"whitelist": []` disables all operations from that spec. Omit 
 
 Deny rules take precedence when the filters overlap. Replacing the bundled specification also drops its default target. When `SECURITY_SCHEME_NAME` is configured, `API_KEY` is scoped to that security scheme; global credentials apply to the configured origin.
 
+An auto-discovered project can further restrict the operations allowed by the launcher. Its launcher whitelist matches the HTTP method and full upstream path, including the target base path, for example `GET:/v1/pools`. For parameterized routes, use a glob such as `GET:/v1/pools/*`. The server checks the template at registration and the concrete path after substitution. An operation ID or alias alone cannot authorize a discovered OpenAPI route. A name blacklist hides matching operation IDs and final tool names. To block an endpoint across renames, specify its method and path. Route rules reject ambiguous paths containing encoded routing delimiters, nested escapes, semicolons, query strings, fragments, or repeated slashes.
+
+Inject `MCP_AUTH_TOKEN`, `API_KEY`, `SECURITY_CREDENTIALS`, and `CUSTOM_HEADERS` into the launcher environment through your secret manager, or select a protected JSON file with `--config`. The corresponding file fields are `authToken`, `apiKey`, `securityCredentials`, and `headers`. The CLI rejects arguments that supply those credentials directly.
+
 ### Environment Variables
 
 | Variable | Description | Default |
@@ -42,10 +46,16 @@ Deny rules take precedence when the filters overlap. Replacing the bundled speci
 | `MCP_BLACKLIST_OPERATIONS` | Comma-separated list of blocked OpenAPI and `sunswap_*` tools | (none) |
 | `CUSTOM_HEADERS` | Custom headers as JSON | |
 | `TARGET_API_TIMEOUT_MS` | API request timeout in ms | |
+| `FETCH_MAX_BYTES` | Maximum decoded response bytes per remote document | `2097152` |
+| `FETCH_TIMEOUT_MS` | Timeout per remote document, including redirects and body reads (ms) | `10000` |
 
-Streamable HTTP enforces Bearer authentication by default (`MCP_AUTH_TOKEN` or `--authToken`) using constant-time token digests, and validates loopback `Host` headers when bound to `127.0.0.1` / `localhost` / `::1` to prevent DNS rebinding. Unauthenticated HTTP startup is permitted only when `MCP_ALLOW_UNAUTHENTICATED_HTTP=true` is explicitly set **and** no wallet, outbound API credentials, or write tools are active. Without a wallet, wallet-dependent built-in tools are omitted. Custom OpenAPI operations can still include writes in stdio or authenticated HTTP. Set `MCP_READ_ONLY=true` to skip wallet initialization and register only GET, HEAD and OPTIONS operations from custom specs.
+Each OpenAPI spec can load up to 32 remote documents, with up to 4 reads in flight. The remote root, external references, and overlays share an 8 MiB decoded-body limit and a 30-second deadline starting at the first remote read. If a per-document byte limit or timeout exceeds the corresponding graph limit, the graph uses that larger value.
 
-Anonymous HTTP requires an explicit public upstream target. A custom TRON RPC requires authenticated HTTP. Each server admits up to 64 concurrent HTTP MCP requests and returns HTTP 503 when all slots are occupied (while keeping `/healthz` responsive).
+Streamable HTTP enforces Bearer authentication by default (`MCP_AUTH_TOKEN`) using constant-time token digests, and validates loopback `Host` headers when bound to `127.0.0.1` / `localhost` / `::1` to prevent DNS rebinding. Unauthenticated HTTP startup is permitted only when `MCP_ALLOW_UNAUTHENTICATED_HTTP=true` is explicitly set **and** no wallet, outbound API credentials, or write tools are active. Without a wallet, wallet-dependent built-in tools are omitted. Custom OpenAPI operations can still include writes in stdio or authenticated HTTP. Set `MCP_READ_ONLY=true` to skip wallet initialization and register only GET, HEAD and OPTIONS operations from custom specs.
+
+Anonymous HTTP requires an explicit public upstream target with a root base path, such as `https://api.example.com`. A custom TRON RPC requires authenticated HTTP. Each server admits up to 64 concurrent HTTP MCP requests and returns HTTP 503 when all slots are occupied (while keeping `/healthz` responsive).
+
+Across those requests, up to 64 tool calls can run at once. Each call holds its slot until its handler finishes, including when the client disconnects. Requests restricted to public destinations connect directly and validate the resolved addresses at connection time. Deployments using an outbound proxy need direct egress for those requests.
 
 HTTP MCP requests are limited to 1 MiB, including chunked bodies, and batches to 100 messages. Tool arguments are limited to 10,000 array elements and object keys in total before schema validation, on both HTTP and stdio. Split larger requests into smaller calls. OpenAPI overlay merges reject `__proto__` keys in either the base document or the overlay.
 

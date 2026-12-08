@@ -63,6 +63,13 @@ function jsonOf(result: any): any {
 // Mock SunKit / SunAPI factories
 // ---------------------------------------------------------------------------
 
+const v2Amounts = {
+  tokenA: 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t',
+  tokenB: 'TNUC9Qb1rRpS5CbWLmNMxXBjyFoydXjWFR',
+  amountADesired: '101',
+  amountBDesired: '200000',
+}
+
 function mockKit(overrides: Record<string, jest.Mock> = {}) {
   return {
     network: 'mainnet',
@@ -82,7 +89,8 @@ function mockKit(overrides: Record<string, jest.Mock> = {}) {
         impact: '0.01',
       },
     }),
-    addLiquidityV2: jest.fn().mockResolvedValue({ txid: 'tx-v2-add', result: true }),
+    ensureTokenAllowance: jest.fn().mockResolvedValue(undefined),
+    sendContractTx: jest.fn().mockResolvedValue({ txid: 'tx-v2-add', result: true }),
     removeLiquidityV2: jest.fn().mockResolvedValue({ txid: 'tx-v2-rm', result: true }),
     mintPositionV3: jest.fn().mockResolvedValue({ txid: 'tx-v3-mint', tokenId: '12345' }),
     increaseLiquidityV3: jest.fn().mockResolvedValue({ txid: 'tx-v3-inc' }),
@@ -260,7 +268,7 @@ describe('sunswap tool handlers', () => {
       ],
       [
         'sunswap_v2_add_liquidity',
-        'addLiquidityV2',
+        'sendContractTx',
         'routerAddress',
         'TNJVzGqKBWkJxJB5XYSqGAwUTV15U24pPq',
       ],
@@ -275,15 +283,17 @@ describe('sunswap tool handlers', () => {
       async (tool, method, field, address) => {
         const hex = TronWeb.address.toHex(address).toUpperCase()
         for (const target of [address, hex]) {
-          const response = await handlers[tool]({ ...params, [field]: target })
+          const response = await handlers[tool]({ ...params, ...v2Amounts, [field]: target })
           expect(response.isError).not.toBe(true)
           expect(kit[method]).toHaveBeenLastCalledWith(
-            expect.objectContaining({ [field]: address }),
+            expect.objectContaining({ [method === 'sendContractTx' ? 'address' : field]: address }),
           )
         }
         const invalidChecksum = address.slice(0, -1) + 'A'
         for (const target of [hex.slice(2), '0x' + hex.slice(2), invalidChecksum, hex + '00']) {
-          expect((await handlers[tool]({ ...params, [field]: target })).isError).toBe(true)
+          expect((await handlers[tool]({ ...params, ...v2Amounts, [field]: target })).isError).toBe(
+            true,
+          )
         }
         expect((await handlers[tool]({ ...params, network: 'nile', [field]: hex })).isError).toBe(
           true,
@@ -374,7 +384,7 @@ describe('sunswap tool handlers', () => {
           'swapExactInput',
           { ...params, routerAddress: 'TB6xBCixqRPUSKiXb45ky1GhChFJ7qrfFj' },
         ],
-        ['sunswap_v2_add_liquidity', 'addLiquidityV2', { routerAddress: v2 }],
+        ['sunswap_v2_add_liquidity', 'sendContractTx', { routerAddress: v2, ...v2Amounts }],
         ['sunswap_v2_remove_liquidity', 'removeLiquidityV2', { routerAddress: v2 }],
         ['sunswap_v3_collect', 'collectPositionV3', { positionManagerAddress: v3 }],
         ['sunswap_v3_mint_position', 'mintPositionV3', position],
@@ -600,17 +610,58 @@ describe('sunswap tool handlers', () => {
   describe('sunswap_v2_add_liquidity', () => {
     const params = {
       routerAddress: 'TNJVzGqKBWkJxJB5XYSqGAwUTV15U24pPq',
-      tokenA: 'TTokenA',
-      tokenB: 'TTokenB',
-      amountADesired: '100000',
-      amountBDesired: '200000',
+      ...v2Amounts,
     }
 
-    it('delegates to kit.addLiquidityV2', async () => {
+    it('keeps original desired amounts and rounds both default floors up', async () => {
       const result = await handlers.sunswap_v2_add_liquidity(params)
       expect(jsonOf(result).txid).toBe('tx-v2-add')
-      expect(kit.addLiquidityV2).toHaveBeenCalledWith(expect.objectContaining(params))
+      expect(kit.sendContractTx).toHaveBeenCalledWith(
+        expect.objectContaining({
+          functionName: 'addLiquidity',
+          args: [
+            params.tokenA,
+            params.tokenB,
+            '101',
+            '200000',
+            '96',
+            '190000',
+            expect.any(String),
+            expect.any(Number),
+          ],
+        }),
+      )
     })
+
+    it.each([true, false])(
+      'preserves native and token floors in either token order',
+      async (nativeFirst) => {
+        const trx = 'T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb'
+        const token = params.tokenA
+        await handlers.sunswap_v2_add_liquidity({
+          ...params,
+          tokenA: nativeFirst ? trx : token,
+          tokenB: nativeFirst ? token : trx,
+          amountAMin: '55',
+          amountBMin: '66',
+        })
+        expect(kit.ensureTokenAllowance).toHaveBeenCalledTimes(1)
+        expect(kit.sendContractTx).toHaveBeenCalledWith(
+          expect.objectContaining({
+            functionName: 'addLiquidityETH',
+            value: nativeFirst ? '101' : '200000',
+            args: [
+              token,
+              nativeFirst ? '200000' : '101',
+              nativeFirst ? '66' : '55',
+              nativeFirst ? '55' : '66',
+              expect.any(String),
+              expect.any(Number),
+            ],
+          }),
+        )
+      },
+    )
 
     it('rejects untrusted routerAddress before approving tokens', async () => {
       const result = await handlers.sunswap_v2_add_liquidity({
@@ -619,7 +670,7 @@ describe('sunswap tool handlers', () => {
       })
       expect(result.isError).toBe(true)
       expect(textOf(result)).toContain('not an allowed official SUNSwap V2 Router')
-      expect(kit.addLiquidityV2).not.toHaveBeenCalled()
+      expect(kit.sendContractTx).not.toHaveBeenCalled()
     })
 
     it('rejects recipient to address mismatching active wallet', async () => {
@@ -629,11 +680,11 @@ describe('sunswap tool handlers', () => {
       })
       expect(result.isError).toBe(true)
       expect(textOf(result)).toContain('must match the active wallet address')
-      expect(kit.addLiquidityV2).not.toHaveBeenCalled()
+      expect(kit.sendContractTx).not.toHaveBeenCalled()
     })
 
     it('returns isError on failure', async () => {
-      kit.addLiquidityV2.mockRejectedValueOnce(new Error('slippage too high'))
+      kit.sendContractTx.mockRejectedValueOnce(new Error('slippage too high'))
       const result = await handlers.sunswap_v2_add_liquidity(params)
 
       expect(result.isError).toBe(true)
@@ -946,7 +997,6 @@ describe('sunswap tool handlers', () => {
   it.each([
     ['sunswap_v4_mint_position', 'mintPositionV4'],
     ['sunswap_v4_increase_liquidity', 'increaseLiquidityV4'],
-    ['sunswap_v4_decrease_liquidity', 'decreaseLiquidityV4'],
   ] as const)('passes V4 percentage points to the SDK for %s', async (name, method) => {
     const schema = optionalV4SlippageParam()
     for (const [value, percent] of [
@@ -1061,8 +1111,8 @@ describe('sunswap tool handlers', () => {
       liquidity: '20000',
       amount0Min: '1',
       amount1Min: '0',
-      token0: 'TToken0',
-      token1: 'TToken1',
+      token0: 'T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb',
+      token1: v2Amounts.tokenA,
     }
 
     it('delegates to kit.decreaseLiquidityV4', async () => {
@@ -1071,8 +1121,34 @@ describe('sunswap tool handlers', () => {
 
       expect(data.txResult.txid).toBe('tx-v4-dec')
       expect(kit.decreaseLiquidityV4).toHaveBeenCalledWith(
-        expect.objectContaining({ tokenId: '99' }),
+        expect.objectContaining({ tokenId: '99', amount0Min: '1', amount1Min: '0', slippage: 0 }),
       )
+    })
+
+    it('keeps explicit floors in currency order with a legacy slippage argument', async () => {
+      await handlers.sunswap_v4_decrease_liquidity({
+        ...params,
+        token0: params.token1,
+        token1: params.token0,
+        amount0Min: '100',
+        slippage: 5,
+      })
+      expect(kit.decreaseLiquidityV4).toHaveBeenCalledWith(
+        expect.objectContaining({
+          amount0Min: '0',
+          amount1Min: '100',
+          slippage: 0,
+        }),
+      )
+    })
+
+    it('requires a positive minimum before starting the withdrawal', async () => {
+      const result = await handlers.sunswap_v4_decrease_liquidity({
+        ...params,
+        amount0Min: undefined,
+      })
+      expect(result.isError).toBe(true)
+      expect(kit.decreaseLiquidityV4).not.toHaveBeenCalled()
     })
 
     it('returns isError on failure', async () => {

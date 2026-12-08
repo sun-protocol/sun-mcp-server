@@ -41,9 +41,10 @@ npm start
 
 ### HTTP 模式
 
+请先在启动器的密钥管理器中注入 `MCP_AUTH_TOKEN`。以下 Docker 示例按变量名传递该令牌。
+
 ```bash
-MCP_AUTH_TOKEN="replace-with-strong-secret" \
-  npm start -- --transport streamable-http --host 127.0.0.1 --port 8080 --mcpPath /
+npm start -- --transport streamable-http --host 127.0.0.1 --port 8080 --mcpPath /
 ```
 
 通过 npm 安装的 `sun-mcp-server` 命令会依次检查当前工作目录下的
@@ -58,7 +59,7 @@ MCP_AUTH_TOKEN="replace-with-strong-secret" \
 ```bash
 docker build -t sun-mcp-server:local .
 docker run --rm -p 8080:8080 \
-  -e MCP_AUTH_TOKEN="replace-with-strong-secret" \
+  -e MCP_AUTH_TOKEN \
   sun-mcp-server:local
 ```
 
@@ -67,7 +68,7 @@ docker run --rm -p 8080:8080 \
 
 ```bash
 docker run --rm -p 9090:9090 \
-  -e MCP_AUTH_TOKEN="replace-with-strong-secret" \
+  -e MCP_AUTH_TOKEN \
   -e MCP_SERVER_PORT=9090 \
   -e MCP_SERVER_PATH=/ \
   sun-mcp-server:local

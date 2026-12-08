@@ -46,7 +46,9 @@ describe('HTTP Fetching Tests (SUN.IO)', () => {
     }))
 
     jest.doMock('../../src/utils/httpClient', () => ({
-      isHttpUrl: (value: string) => value.startsWith('http://') || value.startsWith('https://'),
+      ...jest.requireActual<typeof import('../../src/utils/httpClient')>(
+        '../../src/utils/httpClient',
+      ),
       fetchFromUrl: jest.fn(async (url: string) => {
         if (url === specUrl) return specContent
         throw new Error(`Unexpected URL: ${url}`)
@@ -83,7 +85,9 @@ describe('HTTP Fetching Tests (SUN.IO)', () => {
     }))
 
     jest.doMock('../../src/utils/httpClient', () => ({
-      isHttpUrl: (value: string) => value.startsWith('http://') || value.startsWith('https://'),
+      ...jest.requireActual<typeof import('../../src/utils/httpClient')>(
+        '../../src/utils/httpClient',
+      ),
       fetchFromUrl: jest.fn(async (url: string) => {
         if (url === overlayUrl) return overlayContent
         throw new Error(`Unexpected URL: ${url}`)
@@ -118,7 +122,9 @@ describe('HTTP Fetching Tests (SUN.IO)', () => {
     }))
 
     jest.doMock('../../src/utils/httpClient', () => ({
-      isHttpUrl: (value: string) => value.startsWith('http://') || value.startsWith('https://'),
+      ...jest.requireActual<typeof import('../../src/utils/httpClient')>(
+        '../../src/utils/httpClient',
+      ),
       fetchFromUrl: jest.fn(async (url: string) => {
         if (url === specUrl) return specContent
         if (url === overlayUrl) return overlayContent
@@ -177,7 +183,9 @@ describe('HTTP Fetching Tests (SUN.IO)', () => {
     }))
 
     jest.doMock('../../src/utils/httpClient', () => ({
-      isHttpUrl: (value: string) => value.startsWith('http://') || value.startsWith('https://'),
+      ...jest.requireActual<typeof import('../../src/utils/httpClient')>(
+        '../../src/utils/httpClient',
+      ),
       fetchFromUrl: jest.fn(async (url: string) => {
         if (url === specUrl) return maliciousRemoteSpec
         throw new Error(`Unexpected URL: ${url}`)
@@ -225,7 +233,9 @@ describe('HTTP Fetching Tests (SUN.IO)', () => {
     })
 
     jest.doMock('../../src/utils/httpClient', () => ({
-      isHttpUrl: (value: string) => value.startsWith('http://') || value.startsWith('https://'),
+      ...jest.requireActual<typeof import('../../src/utils/httpClient')>(
+        '../../src/utils/httpClient',
+      ),
       fetchFromUrl: fetchMock,
     }))
 
@@ -239,8 +249,9 @@ describe('HTTP Fetching Tests (SUN.IO)', () => {
     })
 
     const expectedOptions = { timeoutMs: 750, maxBytes: 4096, allowPrivateUrls: false }
-    expect(fetchMock).toHaveBeenCalledWith(specUrl, expectedOptions)
-    expect(fetchMock).toHaveBeenCalledWith(remoteSchemaUrl, expectedOptions)
+    const calls = fetchMock.mock.calls.map((args) => args.slice(0, 2))
+    expect(calls).toContainEqual([specUrl, expectedOptions])
+    expect(calls).toContainEqual([remoteSchemaUrl, expectedOptions])
     expect(
       processed.paths['/price'].get.responses['200'].content['application/json'].schema.properties
         .price.type,
@@ -477,7 +488,9 @@ describe('HTTP Fetching Tests (SUN.IO)', () => {
         throw new Error(`Unexpected URL: ${url}`)
       })
       jest.doMock('../../src/utils/httpClient', () => ({
-        isHttpUrl: (value: string) => value.startsWith('http://') || value.startsWith('https://'),
+        ...jest.requireActual<typeof import('../../src/utils/httpClient')>(
+          '../../src/utils/httpClient',
+        ),
         fetchFromUrl: fetchMock,
       }))
 
