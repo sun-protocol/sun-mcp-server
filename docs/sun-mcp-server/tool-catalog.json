@@ -833,7 +833,7 @@
         "readOnlyHint": true,
         "destructiveHint": false,
         "idempotentHint": true,
-        "openWorldHint": false
+        "openWorldHint": true
       },
       "source": "src/tools/sunswap.ts"
     },
@@ -844,7 +844,7 @@
         {
           "name": "network",
           "required": false,
-          "description": "TRON network: mainnet, nile, or shasta (default: mainnet)"
+          "description": "TRON network: mainnet or nile (defaults to the deployment network)"
         },
         {
           "name": "positionManagerAddress",
@@ -871,7 +871,7 @@
         "readOnlyHint": false,
         "destructiveHint": true,
         "idempotentHint": false,
-        "openWorldHint": false
+        "openWorldHint": true
       },
       "source": "src/tools/sunswap.ts"
     },
@@ -892,14 +892,14 @@
         {
           "name": "tokens",
           "required": true,
-          "description": "Assets to query. Include at least one entry, e.g. [{ type: 'TRX' }] or TRC20 tokens."
+          "description": "Query 1 to 16 assets, e.g. [{ type: 'TRX' }] or TRC20 tokens."
         }
       ],
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
         "idempotentHint": true,
-        "openWorldHint": false
+        "openWorldHint": true
       },
       "source": "src/tools/sunswap.ts"
     },
@@ -937,7 +937,7 @@
         "readOnlyHint": true,
         "destructiveHint": false,
         "idempotentHint": true,
-        "openWorldHint": false
+        "openWorldHint": true
       },
       "source": "src/tools/sunswap.ts"
     },
@@ -948,7 +948,7 @@
         {
           "name": "network",
           "required": false,
-          "description": "TRON network: mainnet, nile, or shasta (default: mainnet)"
+          "description": "TRON network: mainnet or nile (defaults to the deployment network)"
         },
         {
           "name": "routerAddress",
@@ -980,7 +980,7 @@
         "readOnlyHint": false,
         "destructiveHint": true,
         "idempotentHint": false,
-        "openWorldHint": false
+        "openWorldHint": true
       },
       "source": "src/tools/sunswap.ts"
     },
@@ -1014,7 +1014,7 @@
         {
           "name": "network",
           "required": false,
-          "description": "TRON network: mainnet, nile, or shasta (default: mainnet)"
+          "description": "TRON network: mainnet or nile (defaults to the deployment network)"
         },
         {
           "name": "routerAddress",
@@ -1071,7 +1071,7 @@
         "readOnlyHint": false,
         "destructiveHint": true,
         "idempotentHint": false,
-        "openWorldHint": false
+        "openWorldHint": true
       },
       "source": "src/tools/sunswap.ts"
     },
@@ -1082,7 +1082,7 @@
         {
           "name": "network",
           "required": false,
-          "description": "TRON network: mainnet, nile, or shasta (default: mainnet)"
+          "description": "TRON network: mainnet or nile (defaults to the deployment network)"
         },
         {
           "name": "routerAddress",
@@ -1134,18 +1134,18 @@
         "readOnlyHint": false,
         "destructiveHint": true,
         "idempotentHint": false,
-        "openWorldHint": false
+        "openWorldHint": true
       },
       "source": "src/tools/sunswap.ts"
     },
     {
       "name": "sunswap_v3_mint_position",
-      "description": "Mint a new SUNSWAP V3 concentrated liquidity position. Supports auto-compute: if fee is omitted, defaults to 3000; if tickLower/tickUpper are omitted, reads pool currentTick and sets ±50*tickSpacing; if only one of amount0Desired/amount1Desired is provided, calculates the other from V3 math.",
+      "description": "Mint a new SUNSWAP V3 concentrated liquidity position. Provide both desired amounts. The default fee is 3000 and the default tick range is ±50*tickSpacing around the current tick.",
       "parameters": [
         {
           "name": "network",
           "required": false,
-          "description": "TRON network: mainnet, nile, or shasta (default: mainnet)"
+          "description": "TRON network: mainnet or nile (defaults to the deployment network)"
         },
         {
           "name": "positionManagerAddress",
@@ -1184,23 +1184,23 @@
         },
         {
           "name": "amount0Desired",
-          "required": false,
-          "description": "Desired amount of token0 (raw units). If only one side is provided, the other is auto-calculated."
+          "required": true,
+          "description": "Desired token0 amount in raw units."
         },
         {
           "name": "amount1Desired",
-          "required": false,
-          "description": "Desired amount of token1 (raw units). If only one side is provided, the other is auto-calculated."
+          "required": true,
+          "description": "Desired token1 amount in raw units."
         },
         {
           "name": "amount0Min",
           "required": false,
-          "description": "Minimum amount of token0. Defaults to amount0Desired * 95%."
+          "description": "Minimum amount of token0. Defaults to 95% of a positive amount0Desired, rounded up."
         },
         {
           "name": "amount1Min",
           "required": false,
-          "description": "Minimum amount of token1. Defaults to amount1Desired * 95%."
+          "description": "Minimum amount of token1. Defaults to 95% of a positive amount1Desired, rounded up."
         },
         {
           "name": "recipient",
@@ -1217,18 +1217,18 @@
         "readOnlyHint": false,
         "destructiveHint": true,
         "idempotentHint": false,
-        "openWorldHint": false
+        "openWorldHint": true
       },
       "source": "src/tools/sunswap.ts"
     },
     {
       "name": "sunswap_v3_increase_liquidity",
-      "description": "Increase liquidity of an existing SUNSWAP V3 position. If only one of amount0Desired/amount1Desired is provided along with token0/token1/fee, the other is auto-calculated. amountMin defaults to 5% slippage; deadline defaults to now + 30 min.",
+      "description": "Increase liquidity of an existing SUNSWAP V3 position. Supplied token addresses are checked against the NFT before approval. Provide both desired amounts. Each minimum defaults to 95% of its desired amount. The deadline defaults to now + 30 min.",
       "parameters": [
         {
           "name": "network",
           "required": false,
-          "description": "TRON network: mainnet, nile, or shasta (default: mainnet)"
+          "description": "TRON network: mainnet or nile (defaults to the deployment network)"
         },
         {
           "name": "positionManagerAddress",
@@ -1238,7 +1238,7 @@
         {
           "name": "abi",
           "required": false,
-          "description": "Optional position manager ABI."
+          "description": "Accepted for compatibility. Uses the official position manager ABI."
         },
         {
           "name": "tokenId",
@@ -1248,47 +1248,47 @@
         {
           "name": "token0",
           "required": false,
-          "description": "Token0 address. Required for single-sided auto-compute and approval."
+          "description": "Token0 address. Supply for token approval."
         },
         {
           "name": "token1",
           "required": false,
-          "description": "Token1 address. Required for single-sided auto-compute and approval."
+          "description": "Token1 address. Supply for token approval."
         },
         {
           "name": "fee",
           "required": false,
-          "description": "Pool fee tier for pool lookup. Defaults to 3000."
+          "description": "Accepted for compatibility. The existing position determines the fee tier."
         },
         {
           "name": "tickLower",
           "required": false,
-          "description": "Lower tick override. If omitted, reads from the existing on-chain position."
+          "description": "Accepted for compatibility. The existing position determines the lower tick."
         },
         {
           "name": "tickUpper",
           "required": false,
-          "description": "Upper tick override. If omitted, reads from the existing on-chain position."
+          "description": "Accepted for compatibility. The existing position determines the upper tick."
         },
         {
           "name": "amount0Desired",
-          "required": false,
-          "description": "Desired additional amount of token0. Auto-computed if only amount1Desired is given."
+          "required": true,
+          "description": "Desired token0 amount in raw units."
         },
         {
           "name": "amount1Desired",
-          "required": false,
-          "description": "Desired additional amount of token1. Auto-computed if only amount0Desired is given."
+          "required": true,
+          "description": "Desired token1 amount in raw units."
         },
         {
           "name": "amount0Min",
           "required": false,
-          "description": "Minimum additional token0. Defaults to amount0Desired * 95%."
+          "description": "Minimum additional token0. Defaults to 95% of a positive amount0Desired, rounded up."
         },
         {
           "name": "amount1Min",
           "required": false,
-          "description": "Minimum additional token1. Defaults to amount1Desired * 95%."
+          "description": "Minimum additional token1. Defaults to 95% of a positive amount1Desired, rounded up."
         },
         {
           "name": "deadline",
@@ -1300,18 +1300,18 @@
         "readOnlyHint": false,
         "destructiveHint": true,
         "idempotentHint": false,
-        "openWorldHint": false
+        "openWorldHint": true
       },
       "source": "src/tools/sunswap.ts"
     },
     {
       "name": "sunswap_v3_decrease_liquidity",
-      "description": "Decrease liquidity of an existing SUNSWAP V3 position. If token0/token1/fee are provided, amount0Min/amount1Min are auto-calculated from V3 math with 5% slippage. deadline defaults to now + 30 min.",
+      "description": "Decrease liquidity of an existing SUNSWAP V3 position. Provide both minimum received amounts in pool token order. One may be zero for a one-sided withdrawal. Deadline defaults to now + 30 min.",
       "parameters": [
         {
           "name": "network",
           "required": false,
-          "description": "TRON network: mainnet, nile, or shasta (default: mainnet)"
+          "description": "TRON network: mainnet or nile (defaults to the deployment network)"
         },
         {
           "name": "positionManagerAddress",
@@ -1336,7 +1336,7 @@
         {
           "name": "token0",
           "required": false,
-          "description": "Token0 address. Providing token0/token1/fee enables auto amountMin computation."
+          "description": "Optional token0 address."
         },
         {
           "name": "token1",
@@ -1350,13 +1350,13 @@
         },
         {
           "name": "amount0Min",
-          "required": false,
-          "description": "Minimum token0 to receive. Auto-calculated with 5% slippage if omitted."
+          "required": true,
+          "description": "Minimum token0 to receive in raw units."
         },
         {
           "name": "amount1Min",
-          "required": false,
-          "description": "Minimum token1 to receive. Auto-calculated with 5% slippage if omitted."
+          "required": true,
+          "description": "Minimum token1 to receive in raw units."
         },
         {
           "name": "deadline",
@@ -1368,13 +1368,13 @@
         "readOnlyHint": false,
         "destructiveHint": true,
         "idempotentHint": false,
-        "openWorldHint": false
+        "openWorldHint": true
       },
       "source": "src/tools/sunswap.ts"
     },
     {
       "name": "sunswap_v4_mint_position",
-      "description": "Mint a new SUNSWAP V4 concentrated liquidity position. Uses Permit2 for token authorization. If pool doesn't exist, provide sqrtPriceX96 to auto-create. Supports auto-compute: if tickLower/tickUpper are omitted, defaults to ±100*tickSpacing from current tick; if only one amount is provided, calculates the other.",
+      "description": "Mint a new SUNSWAP V4 concentrated liquidity position. Uses Permit2 for token authorization. To initialize a missing pool, set createPoolIfNeeded to true and provide sqrtPriceX96. Provide both desired amounts. Slippage applies to each amount when calculating maximum spend. The default tick range is ±100*tickSpacing around the current tick.",
       "parameters": [
         {
           "name": "network",
@@ -1408,18 +1408,18 @@
         },
         {
           "name": "amount0Desired",
-          "required": false,
-          "description": "Desired amount of token0 (raw units). Auto-computed if only amount1 given."
+          "required": true,
+          "description": "Desired token0 amount in raw units."
         },
         {
           "name": "amount1Desired",
-          "required": false,
-          "description": "Desired amount of token1 (raw units). Auto-computed if only amount0 given."
+          "required": true,
+          "description": "Desired token1 amount in raw units."
         },
         {
           "name": "slippage",
           "required": false,
-          "description": "Slippage tolerance (e.g. 0.005 for 0.5%). Defaults to 0.05 (5%)."
+          "description": "Slippage as a fraction below 1 (0.005 = 0.5%, 0.05 = 5%). Values from 1 to below 100 are percentage points (1 = 1%, 5 = 5%). Defaults to 5%."
         },
         {
           "name": "recipient",
@@ -1446,18 +1446,18 @@
         "readOnlyHint": false,
         "destructiveHint": true,
         "idempotentHint": false,
-        "openWorldHint": false
+        "openWorldHint": true
       },
       "source": "src/tools/sunswap.ts"
     },
     {
       "name": "sunswap_v4_increase_liquidity",
-      "description": "Increase liquidity of an existing SUNSWAP V4 position. Uses Permit2 for token authorization. Requires token0/token1 for proper authorization. If only one amount is provided, calculates the other from position tick range.",
+      "description": "Increase liquidity of an existing SUNSWAP V4 position. Supply both currencies and their desired amounts in matching order. Checks the NFT pool key before Permit2 approval. Supports pools with zero hooks and the SunKit tick spacing for their fee tier. Slippage applies to each maximum spend.",
       "parameters": [
         {
           "name": "network",
           "required": false,
-          "description": "TRON network: mainnet or nile (default: mainnet)"
+          "description": "TRON network: mainnet or nile (defaults to the deployment network)"
         },
         {
           "name": "tokenId",
@@ -1477,22 +1477,22 @@
         {
           "name": "fee",
           "required": false,
-          "description": "Pool fee tier for lookup. Defaults to 500."
+          "description": "Pool fee tier. Defaults to the fee recorded on the NFT."
         },
         {
           "name": "amount0Desired",
-          "required": false,
-          "description": "Desired additional amount of token0 (raw units)."
+          "required": true,
+          "description": "Desired token0 amount in raw units."
         },
         {
           "name": "amount1Desired",
-          "required": false,
-          "description": "Desired additional amount of token1 (raw units)."
+          "required": true,
+          "description": "Desired token1 amount in raw units."
         },
         {
           "name": "slippage",
           "required": false,
-          "description": "Slippage tolerance (e.g. 0.005 for 0.5%). Defaults to 0.05 (5%)."
+          "description": "Slippage as a fraction below 1 (0.005 = 0.5%, 0.05 = 5%). Values from 1 to below 100 are percentage points (1 = 1%, 5 = 5%). Defaults to 5%."
         },
         {
           "name": "deadline",
@@ -1504,7 +1504,7 @@
         "readOnlyHint": false,
         "destructiveHint": true,
         "idempotentHint": false,
-        "openWorldHint": false
+        "openWorldHint": true
       },
       "source": "src/tools/sunswap.ts"
     },
@@ -1545,17 +1545,17 @@
         {
           "name": "amount0Min",
           "required": false,
-          "description": "Minimum token0 to receive. Defaults to 0 with slippage applied."
+          "description": "Hard minimum for the supplied token0, in raw units. At least one minimum must be positive."
         },
         {
           "name": "amount1Min",
           "required": false,
-          "description": "Minimum token1 to receive. Defaults to 0 with slippage applied."
+          "description": "Hard minimum for the supplied token1, in raw units. At least one minimum must be positive."
         },
         {
           "name": "slippage",
           "required": false,
-          "description": "Slippage tolerance (e.g. 0.005 for 0.5%). Defaults to 0.05 (5%)."
+          "description": "Accepted for compatibility. Withdrawal minimums are used exactly as supplied."
         },
         {
           "name": "deadline",
@@ -1567,7 +1567,7 @@
         "readOnlyHint": false,
         "destructiveHint": true,
         "idempotentHint": false,
-        "openWorldHint": false
+        "openWorldHint": true
       },
       "source": "src/tools/sunswap.ts"
     },
@@ -1610,13 +1610,13 @@
         "readOnlyHint": false,
         "destructiveHint": true,
         "idempotentHint": false,
-        "openWorldHint": false
+        "openWorldHint": true
       },
       "source": "src/tools/sunswap.ts"
     },
     {
       "name": "sunswap_swap",
-      "description": "Execute a token swap on SUN.IO via the Universal Router. Automatically finds the best route, handles Permit2 approval/signing, and broadcasts the transaction. Only requires tokenIn, tokenOut, and amountIn.",
+      "description": "Automatically route a swap on SUN.IO. The input asset, output asset and raw input amount are checked against the route before wallet authorization.",
       "parameters": [
         {
           "name": "tokenIn",
@@ -1636,7 +1636,7 @@
         {
           "name": "network",
           "required": false,
-          "description": "TRON network: mainnet, nile, or shasta (default: mainnet)"
+          "description": "TRON network: mainnet or nile (defaults to the deployment network)"
         },
         {
           "name": "slippage",

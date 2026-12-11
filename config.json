@@ -5,15 +5,14 @@
   "port": 8080,
   "mcpPath": "/",
   "corsOrigins": [],
+  "targetUrl": "https://open.sun.io",
   "headers": { "User-Agent": "OpenAPI-MCP-Client/1.0" },
   "specs": [
     {
       "name": "sunio-open-api",
       "spec": "./specs/sunio-open-api.json",
-      "targetUrl": "https://open.sun.io",
       "overlays": "",
       "timeout": 10000,
-      "whitelist": "*",
       "headers": { },
       "toolPrefix": "",
       "disableXMcp": false

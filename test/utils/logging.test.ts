@@ -1,11 +1,14 @@
-import { safeErrorCode, safeUrlForLogging } from '../../src/utils/logging'
+import { safeErrorCode, safeUrlForLogging, sanitizeErrorText } from '../../src/utils/logging'
 
 describe('safe logging metadata', () => {
-  it('removes URL credentials, query values, and fragments', () => {
+  it('keeps only the origin when the URL contains path, query and userinfo credentials', () => {
     const secretUrl =
-      'https://user:password-fixture@example.test/spec.json?token=query-fixture#fragment-fixture'
+      'https://user:password-fixture@example.test/signed-path-fixture/spec.json?token=query-fixture#fragment-fixture'
 
-    expect(safeUrlForLogging(secretUrl)).toBe('https://example.test/spec.json')
+    expect(safeUrlForLogging(secretUrl)).toBe('https://example.test')
+    expect(sanitizeErrorText(`Cannot load document at ${secretUrl}`)).toBe(
+      'Cannot load document at https://example.test',
+    )
   })
 
   it('does not return malformed URLs or attacker-controlled error codes', () => {

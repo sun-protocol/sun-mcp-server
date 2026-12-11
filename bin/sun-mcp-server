@@ -4,7 +4,13 @@
 
 const { main } = require('../dist/cli.js')
 
-main().catch(() => {
-  console.error('Error starting server')
+main().catch((error) => {
+  if (error?.code === 'ERR_CREDENTIAL_ARGUMENT') {
+    console.error(
+      'Credential flags are disabled. Use MCP_AUTH_TOKEN, API_KEY, SECURITY_CREDENTIALS or CUSTOM_HEADERS in the launcher environment or a trusted configuration file.',
+    )
+  } else {
+    console.error('Error starting server')
+  }
   process.exit(1)
 })

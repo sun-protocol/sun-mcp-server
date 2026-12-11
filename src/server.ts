@@ -1,19 +1,34 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
-import { McpError, ErrorCode } from '@modelcontextprotocol/sdk/types.js'
-import { config } from './config'
-import { getProcessedOpenApi } from './openapiProcessor'
-import { mapOpenApiToMcpTools } from './mcpMapper'
-import { executeApiCall } from './apiClient'
-import type { MappedTool, RegisterToolFn } from './types'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { createServer } from 'http'
 import type { IncomingMessage, Server, ServerResponse } from 'http'
+import type { OpenAPIV3 } from 'openapi-types'
 import { z } from 'zod'
-import { registerSunswapTools } from './tools'
-import { initWallet, isWalletConfigured, getWallet } from './wallet'
 import { SunKit, SunAPI } from '@sun-protocol/sun-kit'
+import { config, type AppConfig } from './config'
+import { createProjectDocumentBudget, getProcessedOpenApi } from './openapiProcessor'
+import { mapOpenApiToMcpTools, shouldIncludeOperation } from './mcpMapper'
+import { executeApiCall } from './apiClient'
+import type { ApiClientResponse, MappedTool, RegisterToolFn, ToolAnnotations } from './types'
+import { registerSunswapTools } from './tools'
+import { initWallet, resolveTronRpcOptions, toSunKitNetworkName } from './wallet'
+import { safeErrorCode, safeUrlForLogging } from './utils/logging'
+import { isHttpUrl, isPrivateOrLocalHost } from './utils/httpClient'
+import {
+  assertHttpTransportSecurityPolicy,
+  hasOutboundApiCredentials,
+  isAllowedHttpHostHeader,
+  verifyBearerAuthHeader,
+} from './utils/httpAuth'
 import { getCompatibleMcpPaths } from './utils/mcpPath'
+import {
+  MAX_MCP_REQUEST_BODY_SIZE,
+  McpBodyAdmission,
+  McpIntakeError,
+} from './utils/mcpBodyAdmission'
+import { configureStatelessPost } from './utils/statelessHttp'
+import { createOpenApiCatalogBudget, openApiSchemaToZod } from './utils/openApiZod'
 
 const MCP_ALLOWED_HEADERS =
   'Content-Type, Accept, Authorization, MCP-Protocol-Version, MCP-Session-Id, Last-Event-ID'
@@ -21,8 +36,10 @@ const MCP_ALLOWED_METHODS = 'POST, OPTIONS'
 const MCP_ALLOWED_HEADER_NAMES = new Set(
   MCP_ALLOWED_HEADERS.split(',').map((header) => header.trim().toLowerCase()),
 )
+const HEALTHCHECK_PATH = '/healthz'
 const DEFAULT_SHUTDOWN_TIMEOUT_MS = 5000
-const MAX_MCP_REQUEST_BODY_SIZE = 1024 * 1024
+const MAX_CONCURRENT_HTTP_REQUESTS = 64
+const MAX_MCP_READ_RESPONSE_BYTES = 8 * 1024 * 1024
 const MAX_TOOL_INPUT_ELEMENTS = 10_000
 
 export interface RunningServer {
@@ -31,12 +48,39 @@ export interface RunningServer {
   getInFlightRequestCount(): number
 }
 
-function applyCorsHeaders(req: IncomingMessage, res: ServerResponse): boolean {
+export interface ServerPolicyOptions {
+  rpcNetwork?: string
+  walletConfigured: boolean
+  readOnly: boolean
+  builtinFilter: {
+    whitelist: string[] | null
+    blacklist: string[]
+  }
+}
+
+interface CompiledTool {
+  name: string
+  description?: string
+  inputSchema: z.ZodRawShape
+  protocolAnnotations?: Record<string, unknown>
+  handler: (toolParams: any) => Promise<any>
+}
+
+interface CompiledToolRegistry {
+  tools: ReadonlyArray<CompiledTool>
+  hasWriteTools: boolean
+}
+
+function applyCorsHeaders(
+  req: IncomingMessage,
+  res: ServerResponse,
+  corsOrigins: readonly string[],
+): boolean {
   const requestOrigin = req.headers.origin
-  const allowAllOrigins = config.mcpCorsOrigins.includes('*')
+  const allowAllOrigins = corsOrigins.includes('*')
   const allowedOrigin = allowAllOrigins
     ? '*'
-    : requestOrigin && config.mcpCorsOrigins.includes(requestOrigin)
+    : requestOrigin && corsOrigins.includes(requestOrigin)
       ? requestOrigin
       : undefined
 
@@ -73,13 +117,18 @@ function validateCorsPreflight(req: IncomingMessage): string | null {
   return unknownHeader ? 'Forbidden: requested CORS header is not allowed' : null
 }
 
-function writeJsonRpcError(res: ServerResponse, statusCode: number, message: string): void {
+function writeJsonRpcError(
+  res: ServerResponse,
+  statusCode: number,
+  message: string,
+  code = -32000,
+): void {
   res.writeHead(statusCode, { 'Content-Type': 'application/json' })
   res.end(
     JSON.stringify({
       jsonrpc: '2.0',
       error: {
-        code: -32000,
+        code,
         message,
       },
       id: null,
@@ -97,262 +146,496 @@ function closeHttpServer(httpServer: Server): Promise<void> {
   })
 }
 
-function getShutdownTimeoutMs(): number {
+function getShutdownTimeoutMs(configuredTimeoutMs?: number): number {
+  if (
+    typeof configuredTimeoutMs === 'number' &&
+    Number.isInteger(configuredTimeoutMs) &&
+    configuredTimeoutMs > 0
+  ) {
+    return configuredTimeoutMs
+  }
   const parsed = Number(process.env.MCP_SHUTDOWN_TIMEOUT_MS || DEFAULT_SHUTDOWN_TIMEOUT_MS)
   return Number.isInteger(parsed) && parsed > 0 ? parsed : DEFAULT_SHUTDOWN_TIMEOUT_MS
 }
 
-function createMcpServer(
-  primarySpec: any,
-  mappedTools: MappedTool[],
-  deps: { api: SunAPI; kit: SunKit },
-  logRegistrations = true,
-) {
-  const server = new McpServer(
-    {
-      name:
-        config.specConfigs.length > 1
-          ? 'OpenAPI to MCP Generator (Multi-Spec)'
-          : primarySpec.info?.title || 'OpenAPI to MCP Generator',
-      version: primarySpec.info?.version || '1.0.0',
-    },
-    // Bound collection traversal before schema validation on both HTTP and stdio.
-    { maxToolInputElements: MAX_TOOL_INPUT_ELEMENTS },
-  )
+function toToolErrorResult(message: string) {
+  return {
+    content: [{ type: 'text' as const, text: message }],
+    isError: true,
+  }
+}
 
+function formatOpenApiErrorMessage(result: ApiClientResponse): string {
+  const base =
+    result.statusCode === 400
+      ? `Invalid parameters: ${result.error || 'Bad Request'}`
+      : result.statusCode === 404
+        ? `Resource not found: ${result.error || 'Not Found'}`
+        : result.error || `API Error ${result.statusCode}`
+
+  if (result.data && typeof result.data === 'object') {
+    const record = result.data as Record<string, unknown>
+    const detail = [record.message, record.error, record.msg].find(
+      (val): val is string => typeof val === 'string' && val.trim().length > 0,
+    )
+    if (detail && !base.includes(detail.trim())) {
+      return `${base} (${detail.trim()})`
+    }
+  } else if (typeof result.data === 'string' && result.data.trim()) {
+    const snippet = result.data.trim().slice(0, 200)
+    if (!base.includes(snippet)) {
+      return `${base} (${snippet})`
+    }
+  }
+
+  return base
+}
+
+function isReadOnlyHttpMethod(method: string): boolean {
+  return ['GET', 'HEAD', 'OPTIONS'].includes((method || 'GET').toUpperCase())
+}
+
+function toProtocolAnnotations(annotations?: ToolAnnotations): Record<string, unknown> | undefined {
+  if (!annotations) return undefined
+  const { requiresWallet: _requiresWallet, ...protocolAnnotations } = annotations
+  return Object.keys(protocolAnnotations).length > 0 ? protocolAnnotations : undefined
+}
+
+function resolveBuiltinFilterFromConfig(activeConfig: Partial<AppConfig>): {
+  whitelist: string[] | null
+  blacklist: string[]
+} {
+  return activeConfig.builtinFilter ?? activeConfig.filter ?? { whitelist: null, blacklist: [] }
+}
+
+function buildZodShapeFromOpenApiTool(tool: MappedTool): z.ZodRawShape {
+  if (tool.mcpToolDefinition.zodInputSchema) {
+    return tool.mcpToolDefinition.zodInputSchema
+  }
+
+  const shape: Record<string, z.ZodTypeAny> = {}
+  const inputSchema = tool.mcpToolDefinition.inputSchema
+  if (!inputSchema?.properties) return shape
+
+  const required = new Set(inputSchema.required ?? [])
+  for (const [propName, propSchema] of Object.entries(inputSchema.properties)) {
+    if (!propSchema || typeof propSchema !== 'object') continue
+    const zodProp = openApiSchemaToZod(propSchema as OpenAPIV3.SchemaObject).describe(
+      (propSchema.description as string) || `Parameter: ${propName}`,
+    )
+    shape[propName] = required.has(propName) ? zodProp : zodProp.optional()
+  }
+  return shape
+}
+
+function compileToolRegistry(
+  mappedTools: ReadonlyArray<MappedTool>,
+  deps: { api: SunAPI; kit: SunKit },
+  policyOptions: ServerPolicyOptions,
+  logRegistrations: boolean,
+  maxConcurrentToolCalls = Infinity,
+): CompiledToolRegistry {
+  let activeToolCalls = 0
+  let hasWriteTools = false
   const registeredToolNames = new Set<string>()
-  const registerTool: RegisterToolFn = (name, definition, handler) => {
+  const compiledTools: CompiledTool[] = []
+
+  const collectTool: RegisterToolFn = (name, definition, handler) => {
     if (registeredToolNames.has(name)) {
       console.error(
         `Skipping duplicate tool name: ${name}. Use 'toolPrefix' in specs config to avoid collisions.`,
       )
       return
     }
-    registeredToolNames.add(name)
 
-    try {
-      const paramsSchema = (definition.inputSchema || {}) as z.ZodRawShape
-      if (definition.description) {
-        ;(server.tool as any)(name, definition.description, paramsSchema, async (toolParams: any) =>
-          handler(toolParams),
-        )
-      } else {
-        ;(server.tool as any)(name, paramsSchema, async (toolParams: any) => handler(toolParams))
-      }
-      if (logRegistrations) {
-        console.error(`Registered Tool: ${name}`)
-      }
-    } catch (registerError) {
-      console.error(`Failed to register tool ${name}:`, registerError)
+    registeredToolNames.add(name)
+    if (definition.annotations?.readOnlyHint === false) {
+      hasWriteTools = true
+    }
+
+    compiledTools.push({
+      name,
+      description: definition.description,
+      inputSchema: (definition.inputSchema || {}) as z.ZodRawShape,
+      protocolAnnotations: toProtocolAnnotations(definition.annotations),
+      handler: async (toolParams: any) => {
+        if (activeToolCalls >= maxConcurrentToolCalls) return toToolErrorResult('Server is busy')
+        activeToolCalls++
+        try {
+          return await handler(toolParams)
+        } finally {
+          activeToolCalls--
+        }
+      },
+    })
+
+    if (logRegistrations) {
+      console.error(`Registered Tool: ${name}`)
     }
   }
 
-  registerSunswapTools(registerTool, deps)
+  const registerBuiltinTool: RegisterToolFn = (name, definition, handler) => {
+    const isWriteTool = definition.annotations?.readOnlyHint === false
+    const requiresWallet = definition.annotations?.requiresWallet === true
+
+    if (policyOptions.readOnly && (isWriteTool || requiresWallet)) {
+      return
+    }
+    if (!policyOptions.walletConfigured && (isWriteTool || requiresWallet)) {
+      return
+    }
+    if (!shouldIncludeOperation(name, undefined, undefined, policyOptions.builtinFilter)) {
+      return
+    }
+
+    collectTool(name, definition, async (input) => {
+      const rawNetwork = 'network' in input ? input.network : undefined
+      const trimmedNetwork = typeof rawNetwork === 'string' ? rawNetwork.trim() : ''
+      if (
+        policyOptions.rpcNetwork &&
+        trimmedNetwork &&
+        toSunKitNetworkName(trimmedNetwork) !== policyOptions.rpcNetwork
+      ) {
+        return toToolErrorResult(`Configured RPC is bound to ${policyOptions.rpcNetwork}`)
+      }
+      return handler(input)
+    })
+  }
+
+  registerSunswapTools(registerBuiltinTool, deps)
 
   for (const tool of mappedTools) {
     const { mcpToolDefinition, apiCallDetails } = tool
-    if (logRegistrations) {
-      console.error(`Registering MCP tool: ${mcpToolDefinition.name}`)
+    const upperMethod = (apiCallDetails.method || 'GET').toUpperCase()
+    const isReadOnlyMethod = isReadOnlyHttpMethod(upperMethod)
+
+    if (policyOptions.readOnly && !isReadOnlyMethod) {
+      continue
     }
 
-    try {
-      const params: any = {}
-
-      if (mcpToolDefinition.inputSchema && mcpToolDefinition.inputSchema.properties) {
-        for (const [propName, propSchema] of Object.entries(
-          mcpToolDefinition.inputSchema.properties,
-        )) {
-          if (typeof propSchema !== 'object') continue
-
-          const description = (propSchema.description as string) || `Parameter: ${propName}`
-          const required = mcpToolDefinition.inputSchema.required?.includes(propName) || false
-
-          let zodSchema
-          const schemaType = Array.isArray(propSchema.type) ? propSchema.type[0] : propSchema.type
-
-          switch (schemaType) {
-            case 'integer':
-              zodSchema = z.number().int().describe(description)
-              break
-            case 'number':
-              zodSchema = z.number().describe(description)
-              break
-            case 'boolean':
-              zodSchema = z.boolean().describe(description)
-              break
-            case 'object':
-              zodSchema = z.object({}).passthrough().describe(description)
-              break
-            case 'array':
-              zodSchema = z.array(z.any()).describe(description)
-              break
-            case 'string':
-            default:
-              zodSchema = z.string().describe(description)
-              break
+    collectTool(
+      mcpToolDefinition.name,
+      {
+        inputSchema: buildZodShapeFromOpenApiTool(tool),
+        description: mcpToolDefinition.description,
+        annotations: {
+          title: mcpToolDefinition.name,
+          readOnlyHint: isReadOnlyMethod,
+          destructiveHint: !isReadOnlyMethod,
+          idempotentHint: ['GET', 'PUT', 'DELETE', 'HEAD', 'OPTIONS'].includes(upperMethod),
+          openWorldHint: true,
+        },
+      },
+      async (toolParams: any) => {
+        try {
+          const result = await executeApiCall(apiCallDetails, toolParams)
+          if (result.success) {
+            return {
+              content:
+                result.data === undefined
+                  ? []
+                  : [{ type: 'text', text: JSON.stringify(result.data) }],
+            }
           }
-
-          params[propName] = required ? zodSchema : zodSchema.optional()
+          return toToolErrorResult(formatOpenApiErrorMessage(result))
+        } catch (invocationError: any) {
+          const detail =
+            invocationError instanceof Error ? invocationError.message : String(invocationError)
+          return toToolErrorResult(`Internal server error: ${detail}`)
         }
-      }
+      },
+    )
+  }
 
-      registerTool(
-        mcpToolDefinition.name,
-        {
-          inputSchema: params,
-          description: mcpToolDefinition.description,
-          annotations: {
-            title: mcpToolDefinition.name,
-          },
-        },
-        async (toolParams: any) => {
-          try {
-            const result = await executeApiCall(apiCallDetails, toolParams)
+  return { tools: compiledTools, hasWriteTools }
+}
 
-            if (result.success) {
-              return {
-                content: [
-                  {
-                    type: 'text',
-                    text: JSON.stringify(result.data),
-                  },
-                ],
-              }
-            } else {
-              let errorCode = ErrorCode.InternalError
-              let errorMessage = result.error || `API Error ${result.statusCode}`
+function instantiateMcpServer(
+  serverInfo: { name: string; version: string },
+  registry: CompiledToolRegistry,
+): McpServer {
+  const server = new McpServer(serverInfo, { maxToolInputElements: MAX_TOOL_INPUT_ELEMENTS })
 
-              if (result.statusCode === 400) {
-                errorCode = ErrorCode.InvalidParams
-                errorMessage = `Invalid parameters: ${result.error}`
-              } else if (result.statusCode === 404) {
-                errorCode = ErrorCode.InvalidParams
-                errorMessage = `Resource not found: ${result.error}`
-              }
-
-              throw new McpError(errorCode, errorMessage, result.data)
-            }
-          } catch (invocationError: any) {
-            if (invocationError instanceof McpError) {
-              throw invocationError
-            }
-            throw new McpError(
-              ErrorCode.InternalError,
-              `Internal server error: ${invocationError.message}`,
-            )
-          }
-        },
-      )
-    } catch (registerError) {
-      console.error(`Failed to register tool ${mcpToolDefinition.name}:`, registerError)
-    }
+  for (const tool of registry.tools) {
+    server.registerTool(
+      tool.name,
+      {
+        description: tool.description,
+        inputSchema: tool.inputSchema,
+        annotations: tool.protocolAnnotations,
+      },
+      tool.handler,
+    )
   }
 
   return server
 }
 
-async function startServer(): Promise<RunningServer> {
-  console.error('Starting Dynamic OpenAPI MCP Server...')
+function resolveServerInfo(primarySpec: any, specCount: number): { name: string; version: string } {
+  return {
+    name:
+      specCount > 1
+        ? 'SUN.IO MCP Server (Multi-Spec)'
+        : primarySpec?.info?.title || 'SUN.IO MCP Server',
+    version: primarySpec?.info?.version || '1.0.0',
+  }
+}
 
-  const openapiSpecs: any[] = []
-  let mappedTools: MappedTool[] = []
+export function createMcpServer(
+  primarySpec: any,
+  mappedTools: MappedTool[],
+  deps: { api: SunAPI; kit: SunKit },
+  logRegistrations = true,
+  policyOptions?: ServerPolicyOptions,
+  specCount?: number,
+): { server: McpServer; hasWriteTools: boolean } {
+  const effectivePolicy: ServerPolicyOptions = policyOptions ?? {
+    walletConfigured: Boolean(deps.kit.wallet),
+    readOnly: Boolean(config.mcpReadOnly),
+    builtinFilter: resolveBuiltinFilterFromConfig(config),
+  }
+  const effectiveSpecCount = specCount ?? (policyOptions ? 1 : (config.specConfigs?.length ?? 1))
+  const registry = compileToolRegistry(mappedTools, deps, effectivePolicy, logRegistrations)
+  const serverInfo = resolveServerInfo(primarySpec, effectiveSpecCount)
+  return {
+    server: instantiateMcpServer(serverInfo, registry),
+    hasWriteTools: registry.hasWriteTools,
+  }
+}
+
+export async function startServer(customConfig?: AppConfig): Promise<RunningServer> {
+  const activeConfig = customConfig ?? config
+  console.error('Starting SUN.IO MCP Server...')
+
+  const publicOnly =
+    activeConfig.transport === 'streamable-http' &&
+    !activeConfig.mcpAuthTokens?.length &&
+    Boolean(activeConfig.mcpAllowUnauthenticatedHttp)
+  const credentialOrigin = URL.parse(
+    activeConfig.targetApiBaseUrl ||
+      (activeConfig.specConfigs.length === 1 && activeConfig.specConfigs[0].targetApiBaseUrl) ||
+      '',
+  )?.origin
+  const specCount = activeConfig.specConfigs.length
+  if (!specCount) throw new Error('No OpenAPI specs available after processing')
+  const projectSpec = activeConfig.specConfigs.find((spec) => spec.projectRoot)
+  const documents = projectSpec && createProjectDocumentBudget(projectSpec)
+  const projectCatalog = projectSpec && createOpenApiCatalogBudget(1024)
+  let serverInfo = resolveServerInfo(undefined, specCount)
+  const mappedTools: MappedTool[] = []
   try {
-    for (const [index, specCfg] of config.specConfigs.entries()) {
+    for (const [index, specCfg] of activeConfig.specConfigs.entries()) {
+      const specLabel = isHttpUrl(specCfg.specPath)
+        ? safeUrlForLogging(specCfg.specPath)
+        : specCfg.specPath
       console.error(
-        `Loading spec [${index + 1}/${config.specConfigs.length}] from: ${specCfg.specPath}`,
+        `Loading spec [${index + 1}/${activeConfig.specConfigs.length}] from: ${specLabel}`,
       )
-      const openapiSpec = await getProcessedOpenApi(specCfg)
-      openapiSpecs.push(openapiSpec)
+      const openapiSpec = await getProcessedOpenApi(
+        specCfg,
+        specCfg.projectRoot ? documents : undefined,
+      )
+      if (index === 0) serverInfo = resolveServerInfo(openapiSpec, specCount)
 
-      const mapped = mapOpenApiToMcpTools(openapiSpec, {
-        targetApiBaseUrl: specCfg.targetApiBaseUrl,
-        requestTimeoutMs: specCfg.requestTimeoutMs,
-        customHeaders: specCfg.customHeaders,
-        disableXMcp: specCfg.disableXMcp,
-        filter: specCfg.filter,
-        toolPrefix: specCfg.toolPrefix,
-      })
-      mappedTools = mappedTools.concat(mapped)
+      const mapped = mapOpenApiToMcpTools(
+        openapiSpec,
+        {
+          targetApiBaseUrl: specCfg.targetApiBaseUrl,
+          publicOnly: specCfg.publicOnly,
+          requestTimeoutMs: specCfg.requestTimeoutMs,
+          customHeaders: specCfg.customHeaders,
+          disableXMcp: specCfg.disableXMcp,
+          filter: specCfg.filter,
+          toolPrefix: specCfg.toolPrefix,
+          credentials: credentialOrigin
+            ? {
+                origin: credentialOrigin,
+                apiKey: activeConfig.apiKey,
+                securitySchemeName: activeConfig.securitySchemeName,
+                securityCredentials: activeConfig.securityCredentials,
+              }
+            : undefined,
+        },
+        specCfg.projectRoot ? projectCatalog : undefined,
+      )
+      if (publicOnly) {
+        const approvedOrigin =
+          specCfg.targetApiBaseUrl && URL.parse(specCfg.targetApiBaseUrl)?.origin
+        for (const { apiCallDetails } of mapped) {
+          if (!isReadOnlyHttpMethod(apiCallDetails.method)) continue
+          const target = URL.parse(apiCallDetails.serverUrl)
+          if (
+            !target ||
+            !['http:', 'https:'].includes(target.protocol) ||
+            target.origin !== approvedOrigin ||
+            isPrivateOrLocalHost(target.hostname) ||
+            target.username ||
+            target.password ||
+            target.pathname !== '/' ||
+            target.search ||
+            apiCallDetails.pathTemplate.includes('?')
+          ) {
+            throw new Error(
+              'Anonymous HTTP requires explicitly configured public upstream URLs with a root base path and no credentials or fixed query parameters.',
+            )
+          }
+          apiCallDetails.publicOnly = true
+        }
+      }
+      for (const tool of mapped) mappedTools.push(tool)
     }
-  } catch (error) {
-    console.error('Failed to initialize/mapping OpenAPI specifications. Server cannot start.')
-    throw error
+    documents?.check()
+  } finally {
+    documents?.close()
   }
 
-  if (mappedTools.length === 0) {
-    console.error(
-      'No tools were mapped from the configured specs based on current configuration/filtering.',
-    )
-  }
-  if (openapiSpecs.length === 0) {
-    console.error('No OpenAPI specs available after processing. Server cannot start.')
-    throw new Error('No OpenAPI specs available after processing')
-  }
-
-  const primarySpec = openapiSpecs[0]
-
-  if (primarySpec.info?.description) {
-    console.error(`API Description: ${primarySpec.info.description}`)
-  }
-
-  // Initialize global wallet singleton (agent-wallet > local > read-only)
-  await initWallet()
-
-  // Create SunKit / SunAPI instances
-  const api = new SunAPI()
-  const kit = new SunKit({
-    wallet: isWalletConfigured() ? getWallet() : undefined,
-    network: process.env.TRON_NETWORK || 'mainnet',
-    tronGridApiKey: process.env.TRON_GRID_API_KEY,
-    rpcUrl: process.env.TRON_RPC_URL,
+  const rawNetwork =
+    'tronNetwork' in activeConfig ? activeConfig.tronNetwork : process.env.TRON_NETWORK
+  const rawRpcUrl =
+    'tronRpcUrl' in activeConfig ? activeConfig.tronRpcUrl : process.env.TRON_RPC_URL
+  const rawTronGridApiKey =
+    'tronGridApiKey' in activeConfig ? activeConfig.tronGridApiKey : process.env.TRON_GRID_API_KEY
+  const network = toSunKitNetworkName(rawNetwork)
+  const rpcOptions = resolveTronRpcOptions(network, {
+    rpcUrl: rawRpcUrl,
+    tronGridApiKey: rawTronGridApiKey,
   })
+  const readOnlyMode = Boolean(activeConfig.mcpReadOnly)
+  const wallet = readOnlyMode ? undefined : await initWallet(network, rpcOptions)
+  const walletConfigured = Boolean(wallet)
+  const policyOptions: ServerPolicyOptions = {
+    rpcNetwork: rpcOptions.rpcUrl ? network : undefined,
+    walletConfigured,
+    readOnly: readOnlyMode,
+    builtinFilter: resolveBuiltinFilterFromConfig(activeConfig),
+  }
 
-  console.error('Starting MCP server...')
+  const api = new SunAPI()
+  const kit = new SunKit({ wallet, network, ...rpcOptions })
 
-  try {
-    if (config.transport === 'streamable-http') {
-      const compatibleMcpPaths = getCompatibleMcpPaths(config.mcpPath)
-      const inFlightRequests = new Set<Promise<void>>()
-      let shuttingDown = false
-      let closePromise: Promise<void> | undefined
+  // Compile tools & schemas once at startup rather than on every HTTP request.
+  const compiledRegistry = compileToolRegistry(
+    mappedTools,
+    { api, kit },
+    policyOptions,
+    activeConfig.transport !== 'streamable-http',
+    activeConfig.transport === 'streamable-http' ? MAX_CONCURRENT_HTTP_REQUESTS : Infinity,
+  )
 
-      const handleHttpRequest = async (req: IncomingMessage, res: ServerResponse) => {
+  if (activeConfig.transport === 'streamable-http') {
+    const mcpAuthTokens = activeConfig.mcpAuthTokens ?? []
+    const allowUnauthenticatedHttp = Boolean(activeConfig.mcpAllowUnauthenticatedHttp)
+    const hasApiCredentials = hasOutboundApiCredentials({
+      ...activeConfig,
+      tronGridApiKey: rawTronGridApiKey,
+      rpcUrl: rpcOptions.rpcUrl,
+    })
+
+    assertHttpTransportSecurityPolicy({
+      authTokens: mcpAuthTokens,
+      allowUnauthenticatedHttp,
+      walletConfigured,
+      hasApiCredentials,
+      hasWriteTools: compiledRegistry.hasWriteTools,
+    })
+
+    const writeToolNames = new Set(
+      compiledRegistry.tools
+        .filter((tool) => tool.protocolAnnotations?.readOnlyHint !== true)
+        .map((tool) => tool.name),
+    )
+    const compatibleMcpPaths = getCompatibleMcpPaths(activeConfig.mcpPath)
+    const inFlightRequests = new Set<Promise<void>>()
+    const bodyAdmission = new McpBodyAdmission()
+    let shuttingDown = false
+    let closePromise: Promise<void> | undefined
+
+    const handleHttpRequest = async (req: IncomingMessage, res: ServerResponse) => {
+      try {
+        if (!isAllowedHttpHostHeader(req.headers.host, activeConfig.mcpHost)) {
+          res.setHeader('Connection', 'close')
+          writeJsonRpcError(res, 403, 'Forbidden: Host header is not allowed')
+          return
+        }
+
+        let requestUrl: URL
         try {
-          const requestUrl = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`)
-          if (!compatibleMcpPaths.has(requestUrl.pathname)) {
-            res.writeHead(404, { 'Content-Type': 'application/json' })
-            res.end(JSON.stringify({ error: 'Not found' }))
+          requestUrl = new URL(req.url || '/', `http://${req.headers.host}`)
+        } catch {
+          writeJsonRpcError(res, 400, 'Bad Request: Malformed request URL')
+          return
+        }
+
+        const isMcpPath = compatibleMcpPaths.has(requestUrl.pathname)
+        const isHealthMethod = req.method === 'GET' || req.method === 'HEAD'
+        if (requestUrl.pathname === HEALTHCHECK_PATH && (isHealthMethod || !isMcpPath)) {
+          if (!isHealthMethod) {
+            res.setHeader('Allow', 'GET, HEAD')
+            res.writeHead(405, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ error: 'Method not allowed' }))
             return
           }
+          res.writeHead(200, {
+            'Content-Type': 'application/json',
+            'Cache-Control': 'no-store',
+          })
+          res.end(req.method === 'HEAD' ? undefined : JSON.stringify({ status: 'ok' }))
+          return
+        }
 
-          if (!applyCorsHeaders(req, res)) {
-            writeJsonRpcError(res, 403, 'Forbidden: Origin is not allowed')
+        if (!isMcpPath) {
+          res.writeHead(404, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ error: 'Not found' }))
+          return
+        }
+
+        if (!applyCorsHeaders(req, res, activeConfig.mcpCorsOrigins)) {
+          writeJsonRpcError(res, 403, 'Forbidden: Origin is not allowed')
+          return
+        }
+
+        if (req.method === 'OPTIONS') {
+          const preflightError = validateCorsPreflight(req)
+          if (preflightError) {
+            writeJsonRpcError(res, 403, preflightError)
             return
           }
+          res.writeHead(204)
+          res.end()
+          return
+        }
 
-          if (req.method === 'OPTIONS') {
-            const preflightError = validateCorsPreflight(req)
-            if (preflightError) {
-              writeJsonRpcError(res, 403, preflightError)
-              return
-            }
-            res.writeHead(204)
-            res.end()
-            return
-          }
+        if (req.method !== 'POST') {
+          res.setHeader('Allow', MCP_ALLOWED_METHODS)
+          writeJsonRpcError(res, 405, 'Method not allowed.')
+          return
+        }
 
-          if (req.method !== 'POST') {
-            res.setHeader('Allow', MCP_ALLOWED_METHODS)
-            writeJsonRpcError(res, 405, 'Method not allowed.')
-            return
-          }
+        if (
+          mcpAuthTokens.length > 0 &&
+          !verifyBearerAuthHeader(req.headers.authorization, mcpAuthTokens)
+        ) {
+          res.setHeader('WWW-Authenticate', 'Bearer')
+          res.setHeader('Connection', 'close')
+          writeJsonRpcError(res, 401, 'Unauthorized: Missing or invalid Bearer token')
+          return
+        }
 
+        const body = await bodyAdmission.receive(req)
+        if (res.destroyed || req.socket.destroyed) return
+        if (shuttingDown || inFlightRequests.size >= MAX_CONCURRENT_HTTP_REQUESTS) {
+          res.setHeader('Connection', 'close')
+          writeJsonRpcError(res, 503, shuttingDown ? 'Server is shutting down' : 'Server is busy')
+          return
+        }
+
+        const requestTask = (async () => {
           const transport = new StreamableHTTPServerTransport({
             sessionIdGenerator: undefined,
             enableJsonResponse: true,
             maxRequestBodySize: MAX_MCP_REQUEST_BODY_SIZE,
           })
-          const server = createMcpServer(primarySpec, mappedTools, { api, kit }, false)
+          const server = instantiateMcpServer(serverInfo, compiledRegistry)
 
           transport.onerror = (transportError: Error) => {
             console.error('MCP transport error:', transportError.name)
@@ -360,99 +643,109 @@ async function startServer(): Promise<RunningServer> {
 
           try {
             await server.connect(transport)
-            await transport.handleRequest(req, res)
+            configureStatelessPost(transport, writeToolNames, MAX_MCP_READ_RESPONSE_BYTES)
+            await transport.handleRequest(req, res, body)
           } finally {
             await server.close().catch(() => {
               console.error('Failed to close per-request MCP server')
             })
           }
-        } catch {
-          console.error('Error handling HTTP MCP request')
-          if (!res.headersSent) {
-            res.writeHead(500, { 'Content-Type': 'application/json' })
+        })().finally(() => {
+          inFlightRequests.delete(requestTask)
+        })
+        inFlightRequests.add(requestTask)
+        await requestTask
+      } catch (err: any) {
+        if (err instanceof McpIntakeError) {
+          if (!res.destroyed) {
+            if (!req.complete) res.setHeader('Connection', 'close')
+            writeJsonRpcError(res, err.status, err.message, err.rpcCode)
           }
-          if (!res.writableEnded) {
-            res.end(JSON.stringify({ error: 'Internal server error' }))
-          }
-        }
-      }
-
-      const httpServer = createServer(async (req, res) => {
-        if (shuttingDown) {
-          res.setHeader('Connection', 'close')
-          writeJsonRpcError(res, 503, 'Server is shutting down')
           return
         }
-
-        const requestPromise = handleHttpRequest(req, res).finally(() => {
-          inFlightRequests.delete(requestPromise)
-        })
-        inFlightRequests.add(requestPromise)
-        await requestPromise
-      })
-
-      await new Promise<void>((resolve, reject) => {
-        httpServer.on('error', reject)
-        httpServer.listen(config.mcpPort, config.mcpHost, () => resolve())
-      })
-
-      console.error(`MCP Server started and ready for connections`)
-      console.error(
-        `Listening on ${Array.from(compatibleMcpPaths)
-          .map((mcpPath) => `http://${config.mcpHost}:${config.mcpPort}${mcpPath}`)
-          .join(', ')}`,
-      )
-      return {
-        close(): Promise<void> {
-          if (closePromise) return closePromise
-
-          shuttingDown = true
-          closePromise = (async () => {
-            const activeRequests = Array.from(inFlightRequests)
-            console.error(`Draining ${activeRequests.length} in-flight MCP request(s)`)
-            const stopListening = closeHttpServer(httpServer)
-            await Promise.allSettled(activeRequests)
-            await stopListening
-            console.error('MCP HTTP server shutdown complete')
-          })()
-          return closePromise
-        },
-        async forceClose(): Promise<void> {
-          shuttingDown = true
-          httpServer.closeAllConnections?.()
-          console.error('Forced MCP HTTP connection shutdown')
-        },
-        getInFlightRequestCount(): number {
-          return inFlightRequests.size
-        },
+        console.error('Error handling HTTP MCP request:', safeErrorCode(err?.code))
+        if (!res.headersSent) {
+          res.writeHead(500, { 'Content-Type': 'application/json' })
+        }
+        if (!res.writableEnded) {
+          res.end(JSON.stringify({ error: 'Internal server error' }))
+        }
       }
     }
 
-    const server = createMcpServer(primarySpec, mappedTools, { api, kit })
-    const transport = new StdioServerTransport()
-    await server.connect(transport)
-    console.error(`MCP Server started and ready for connections`)
-    let closePromise: Promise<void> | undefined
+    const httpServer = createServer(async (req, res) => {
+      if (shuttingDown) {
+        res.setHeader('Connection', 'close')
+        writeJsonRpcError(res, 503, 'Server is shutting down')
+        return
+      }
+
+      await handleHttpRequest(req, res)
+    })
+
+    await new Promise<void>((resolve, reject) => {
+      httpServer.on('error', reject)
+      httpServer.listen(activeConfig.mcpPort, activeConfig.mcpHost, () => resolve())
+    })
+
+    console.error('MCP Server started and ready for connections')
+    console.error(
+      `Listening on ${Array.from(compatibleMcpPaths)
+        .map((mcpPath) => `http://${activeConfig.mcpHost}:${activeConfig.mcpPort}${mcpPath}`)
+        .join(', ')}`,
+    )
+
     return {
       close(): Promise<void> {
-        closePromise ??= server.close()
+        if (closePromise) return closePromise
+
+        shuttingDown = true
+        bodyAdmission.close()
+        closePromise = (async () => {
+          const activeRequests = Array.from(inFlightRequests)
+          console.error(`Draining ${activeRequests.length} in-flight MCP request(s)`)
+          const stopListening = closeHttpServer(httpServer)
+          await Promise.allSettled(activeRequests)
+          await stopListening
+          console.error('MCP HTTP server shutdown complete')
+        })()
         return closePromise
       },
       async forceClose(): Promise<void> {
-        await server.close().catch(() => undefined)
+        shuttingDown = true
+        bodyAdmission.close()
+        httpServer.closeAllConnections?.()
+        console.error('Forced MCP HTTP connection shutdown')
       },
       getInFlightRequestCount(): number {
-        return 0
+        return inFlightRequests.size
       },
     }
-  } catch (error) {
-    console.error('Error starting MCP server')
-    throw error
+  }
+
+  const server = instantiateMcpServer(serverInfo, compiledRegistry)
+  const transport = new StdioServerTransport()
+  await server.connect(transport)
+  console.error('MCP Server started and ready for connections')
+
+  let closePromise: Promise<void> | undefined
+  return {
+    close(): Promise<void> {
+      closePromise ??= server.close()
+      return closePromise
+    },
+    async forceClose(): Promise<void> {
+      await server.close().catch(() => undefined)
+    },
+    getInFlightRequestCount(): number {
+      return 0
+    },
   }
 }
 
-async function runCli(): Promise<void> {
-  const runningServer = await startServer()
+export async function runCli(): Promise<void> {
+  const activeConfig = config
+  const runningServer = await startServer(activeConfig)
   let shutdownStarted = false
 
   const shutdown = async (signal: NodeJS.Signals): Promise<void> => {
@@ -463,7 +756,7 @@ async function runCli(): Promise<void> {
     }
     shutdownStarted = true
 
-    const timeoutMs = getShutdownTimeoutMs()
+    const timeoutMs = getShutdownTimeoutMs(activeConfig.shutdownTimeoutMs)
     console.error(
       `Received ${signal}; starting graceful shutdown with ${runningServer.getInFlightRequestCount()} in-flight request(s)`,
     )
@@ -489,5 +782,3 @@ async function runCli(): Promise<void> {
   process.once('SIGTERM', () => void shutdown('SIGTERM'))
   process.once('SIGINT', () => void shutdown('SIGINT'))
 }
-
-export { runCli, startServer }

@@ -294,7 +294,7 @@ Get user's farming positions
 
 Get the active TRON wallet address for SUN.IO/SUNSWAP interactions.
 
-- 风险: `read-only, idempotent`
+- 风险: `read-only, idempotent, open-world`
 
 | 参数 | 必填 | 说明 / 默认行为 |
 | --- | --- | --- |
@@ -304,11 +304,11 @@ Get the active TRON wallet address for SUN.IO/SUNSWAP interactions.
 
 Collect accrued fees from an existing SUNSWAP V3-style position. Before executing, estimates claimable fees via a read-only collect call.
 
-- 风险: `write, destructive`
+- 风险: `write, destructive, open-world`
 
 | 参数 | 必填 | 说明 / 默认行为 |
 | --- | --- | --- |
-| `network` | 否 | TRON network: mainnet, nile, or shasta (default: mainnet) |
+| `network` | 否 | TRON network: mainnet or nile (defaults to the deployment network) |
 | `positionManagerAddress` | 是 | SUNSWAP V3 NonfungiblePositionManager contract address. |
 | `abi` | 否 | Optional position manager ABI; if omitted, TronWeb will attempt to infer it. |
 | `tokenId` | 是 | Token ID of the V3 position NFT. |
@@ -318,19 +318,19 @@ Collect accrued fees from an existing SUNSWAP V3-style position. Before executin
 
 Get TRX and TRC20 balances for a wallet on TRON, useful for SUN.IO/SUNSWAP portfolio views.
 
-- 风险: `read-only, idempotent`
+- 风险: `read-only, idempotent, open-world`
 
 | 参数 | 必填 | 说明 / 默认行为 |
 | --- | --- | --- |
 | `network` | 否 | TRON network: mainnet, nile, or shasta (default: mainnet) |
 | `ownerAddress` | 否 | Wallet address; if omitted, uses the active SUNSWAP wallet. |
-| `tokens` | 是 | Assets to query. Include at least one entry, e.g. [{ type: 'TRX' }] or TRC20 tokens. |
+| `tokens` | 是 | Query 1 to 16 assets, e.g. [{ type: 'TRX' }] or TRC20 tokens. |
 
 ### sunswap_quote_exact_input
 
 Estimate SUNSWAP smart router swap results (exact input) by calling its quote/view function.
 
-- 风险: `read-only, idempotent`
+- 风险: `read-only, idempotent, open-world`
 
 | 参数 | 必填 | 说明 / 默认行为 |
 | --- | --- | --- |
@@ -344,11 +344,11 @@ Estimate SUNSWAP smart router swap results (exact input) by calling its quote/vi
 
 Execute SUNSWAP smart router swapExactInput (or equivalent) using the pattern: get params -> build unsigned tx -> wallet sign -> broadcast.
 
-- 风险: `write, destructive`
+- 风险: `write, destructive, open-world`
 
 | 参数 | 必填 | 说明 / 默认行为 |
 | --- | --- | --- |
-| `network` | 否 | TRON network: mainnet, nile, or shasta (default: mainnet) |
+| `network` | 否 | TRON network: mainnet or nile (defaults to the deployment network) |
 | `routerAddress` | 是 | Smart router contract address. |
 | `functionName` | 否 | Swap function name on the router (default: swapExactInput). |
 | `args` | 是 | Arguments passed to the router swap function, in ABI order. |
@@ -370,11 +370,11 @@ Get latest token prices from SUN.IO / SUNSWAP public API using token addresses a
 
 Add liquidity to a SUNSWAP V2-style pool. If tokenA or tokenB is native TRX (T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb), addLiquidityETH is used automatically; otherwise addLiquidity(tokenA, tokenB, ...) is used.
 
-- 风险: `write, destructive`
+- 风险: `write, destructive, open-world`
 
 | 参数 | 必填 | 说明 / 默认行为 |
 | --- | --- | --- |
-| `network` | 否 | TRON network: mainnet, nile, or shasta (default: mainnet) |
+| `network` | 否 | TRON network: mainnet or nile (defaults to the deployment network) |
 | `routerAddress` | 是 | SUNSWAP V2 router contract address. |
 | `abi` | 否 | Optional router ABI; if omitted, TronWeb will attempt to infer it. |
 | `tokenA` | 是 | Token A contract address. |
@@ -390,11 +390,11 @@ Add liquidity to a SUNSWAP V2-style pool. If tokenA or tokenB is native TRX (T9y
 
 Remove liquidity from a SUNSWAP V2-style pool. If tokenA or tokenB is native TRX (T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb), removeLiquidityETH is used automatically; otherwise removeLiquidity(...) is used.
 
-- 风险: `write, destructive`
+- 风险: `write, destructive, open-world`
 
 | 参数 | 必填 | 说明 / 默认行为 |
 | --- | --- | --- |
-| `network` | 否 | TRON network: mainnet, nile, or shasta (default: mainnet) |
+| `network` | 否 | TRON network: mainnet or nile (defaults to the deployment network) |
 | `routerAddress` | 是 | SUNSWAP V2 router contract address. |
 | `abi` | 否 | Optional router ABI; if omitted, TronWeb will attempt to infer it. |
 | `tokenA` | 是 | Token A underlying contract address in the V2 pool (LP token is derived automatically from the factory). |
@@ -407,13 +407,13 @@ Remove liquidity from a SUNSWAP V2-style pool. If tokenA or tokenB is native TRX
 
 ### sunswap_v3_mint_position
 
-Mint a new SUNSWAP V3 concentrated liquidity position. Supports auto-compute: if fee is omitted, defaults to 3000; if tickLower/tickUpper are omitted, reads pool currentTick and sets ±50*tickSpacing; if only one of amount0Desired/amount1Desired is provided, calculates the other from V3 math.
+Mint a new SUNSWAP V3 concentrated liquidity position. Provide both desired amounts. The default fee is 3000 and the default tick range is ±50*tickSpacing around the current tick.
 
-- 风险: `write, destructive`
+- 风险: `write, destructive, open-world`
 
 | 参数 | 必填 | 说明 / 默认行为 |
 | --- | --- | --- |
-| `network` | 否 | TRON network: mainnet, nile, or shasta (default: mainnet) |
+| `network` | 否 | TRON network: mainnet or nile (defaults to the deployment network) |
 | `positionManagerAddress` | 是 | SUNSWAP V3 NonfungiblePositionManager contract address. |
 | `abi` | 否 | Optional position manager ABI; if omitted, TronWeb will attempt to infer it. |
 | `token0` | 是 | Token0 contract address. |
@@ -421,61 +421,61 @@ Mint a new SUNSWAP V3 concentrated liquidity position. Supports auto-compute: if
 | `fee` | 否 | Pool fee tier (e.g. 100, 500, 3000). Defaults to 3000 if omitted. |
 | `tickLower` | 否 | Lower tick. If omitted, auto-set to currentTick - 50*tickSpacing. |
 | `tickUpper` | 否 | Upper tick. If omitted, auto-set to currentTick + 50*tickSpacing. |
-| `amount0Desired` | 否 | Desired amount of token0 (raw units). If only one side is provided, the other is auto-calculated. |
-| `amount1Desired` | 否 | Desired amount of token1 (raw units). If only one side is provided, the other is auto-calculated. |
-| `amount0Min` | 否 | Minimum amount of token0. Defaults to amount0Desired * 95%. |
-| `amount1Min` | 否 | Minimum amount of token1. Defaults to amount1Desired * 95%. |
+| `amount0Desired` | 是 | Desired token0 amount in raw units. |
+| `amount1Desired` | 是 | Desired token1 amount in raw units. |
+| `amount0Min` | 否 | Minimum amount of token0. Defaults to 95% of a positive amount0Desired, rounded up. |
+| `amount1Min` | 否 | Minimum amount of token1. Defaults to 95% of a positive amount1Desired, rounded up. |
 | `recipient` | 否 | Recipient of the position NFT. Defaults to active wallet. |
 | `deadline` | 否 | Unix timestamp deadline. Defaults to now + 30 minutes. |
 
 ### sunswap_v3_increase_liquidity
 
-Increase liquidity of an existing SUNSWAP V3 position. If only one of amount0Desired/amount1Desired is provided along with token0/token1/fee, the other is auto-calculated. amountMin defaults to 5% slippage; deadline defaults to now + 30 min.
+Increase liquidity of an existing SUNSWAP V3 position. Supplied token addresses are checked against the NFT before approval. Provide both desired amounts. Each minimum defaults to 95% of its desired amount. The deadline defaults to now + 30 min.
 
-- 风险: `write, destructive`
+- 风险: `write, destructive, open-world`
 
 | 参数 | 必填 | 说明 / 默认行为 |
 | --- | --- | --- |
-| `network` | 否 | TRON network: mainnet, nile, or shasta (default: mainnet) |
+| `network` | 否 | TRON network: mainnet or nile (defaults to the deployment network) |
 | `positionManagerAddress` | 是 | SUNSWAP V3 NonfungiblePositionManager contract address. |
-| `abi` | 否 | Optional position manager ABI. |
+| `abi` | 否 | Accepted for compatibility. Uses the official position manager ABI. |
 | `tokenId` | 是 | Token ID of the V3 position NFT. |
-| `token0` | 否 | Token0 address. Required for single-sided auto-compute and approval. |
-| `token1` | 否 | Token1 address. Required for single-sided auto-compute and approval. |
-| `fee` | 否 | Pool fee tier for pool lookup. Defaults to 3000. |
-| `tickLower` | 否 | Lower tick override. If omitted, reads from the existing on-chain position. |
-| `tickUpper` | 否 | Upper tick override. If omitted, reads from the existing on-chain position. |
-| `amount0Desired` | 否 | Desired additional amount of token0. Auto-computed if only amount1Desired is given. |
-| `amount1Desired` | 否 | Desired additional amount of token1. Auto-computed if only amount0Desired is given. |
-| `amount0Min` | 否 | Minimum additional token0. Defaults to amount0Desired * 95%. |
-| `amount1Min` | 否 | Minimum additional token1. Defaults to amount1Desired * 95%. |
+| `token0` | 否 | Token0 address. Supply for token approval. |
+| `token1` | 否 | Token1 address. Supply for token approval. |
+| `fee` | 否 | Accepted for compatibility. The existing position determines the fee tier. |
+| `tickLower` | 否 | Accepted for compatibility. The existing position determines the lower tick. |
+| `tickUpper` | 否 | Accepted for compatibility. The existing position determines the upper tick. |
+| `amount0Desired` | 是 | Desired token0 amount in raw units. |
+| `amount1Desired` | 是 | Desired token1 amount in raw units. |
+| `amount0Min` | 否 | Minimum additional token0. Defaults to 95% of a positive amount0Desired, rounded up. |
+| `amount1Min` | 否 | Minimum additional token1. Defaults to 95% of a positive amount1Desired, rounded up. |
 | `deadline` | 否 | Unix timestamp deadline. Defaults to now + 30 minutes. |
 
 ### sunswap_v3_decrease_liquidity
 
-Decrease liquidity of an existing SUNSWAP V3 position. If token0/token1/fee are provided, amount0Min/amount1Min are auto-calculated from V3 math with 5% slippage. deadline defaults to now + 30 min.
+Decrease liquidity of an existing SUNSWAP V3 position. Provide both minimum received amounts in pool token order. One may be zero for a one-sided withdrawal. Deadline defaults to now + 30 min.
 
-- 风险: `write, destructive`
+- 风险: `write, destructive, open-world`
 
 | 参数 | 必填 | 说明 / 默认行为 |
 | --- | --- | --- |
-| `network` | 否 | TRON network: mainnet, nile, or shasta (default: mainnet) |
+| `network` | 否 | TRON network: mainnet or nile (defaults to the deployment network) |
 | `positionManagerAddress` | 是 | SUNSWAP V3 NonfungiblePositionManager contract address. |
 | `abi` | 否 | Optional position manager ABI. |
 | `tokenId` | 是 | Token ID of the V3 position NFT. |
 | `liquidity` | 是 | Amount of liquidity to burn. |
-| `token0` | 否 | Token0 address. Providing token0/token1/fee enables auto amountMin computation. |
+| `token0` | 否 | Optional token0 address. |
 | `token1` | 否 | Token1 address. |
 | `fee` | 否 | Pool fee tier for pool lookup. Defaults to 3000. |
-| `amount0Min` | 否 | Minimum token0 to receive. Auto-calculated with 5% slippage if omitted. |
-| `amount1Min` | 否 | Minimum token1 to receive. Auto-calculated with 5% slippage if omitted. |
+| `amount0Min` | 是 | Minimum token0 to receive in raw units. |
+| `amount1Min` | 是 | Minimum token1 to receive in raw units. |
 | `deadline` | 否 | Unix timestamp deadline. Defaults to now + 30 minutes. |
 
 ### sunswap_v4_mint_position
 
-Mint a new SUNSWAP V4 concentrated liquidity position. Uses Permit2 for token authorization. If pool doesn't exist, provide sqrtPriceX96 to auto-create. Supports auto-compute: if tickLower/tickUpper are omitted, defaults to ±100*tickSpacing from current tick; if only one amount is provided, calculates the other.
+Mint a new SUNSWAP V4 concentrated liquidity position. Uses Permit2 for token authorization. To initialize a missing pool, set createPoolIfNeeded to true and provide sqrtPriceX96. Provide both desired amounts. Slippage applies to each amount when calculating maximum spend. The default tick range is ±100*tickSpacing around the current tick.
 
-- 风险: `write, destructive`
+- 风险: `write, destructive, open-world`
 
 | 参数 | 必填 | 说明 / 默认行为 |
 | --- | --- | --- |
@@ -485,9 +485,9 @@ Mint a new SUNSWAP V4 concentrated liquidity position. Uses Permit2 for token au
 | `fee` | 否 | Pool fee tier (100, 500, 3000, 10000). Defaults to 500. |
 | `tickLower` | 否 | Lower tick. If omitted, auto-set to currentTick - 100*tickSpacing. |
 | `tickUpper` | 否 | Upper tick. If omitted, auto-set to currentTick + 100*tickSpacing. |
-| `amount0Desired` | 否 | Desired amount of token0 (raw units). Auto-computed if only amount1 given. |
-| `amount1Desired` | 否 | Desired amount of token1 (raw units). Auto-computed if only amount0 given. |
-| `slippage` | 否 | Slippage tolerance (e.g. 0.005 for 0.5%). Defaults to 0.05 (5%). |
+| `amount0Desired` | 是 | Desired token0 amount in raw units. |
+| `amount1Desired` | 是 | Desired token1 amount in raw units. |
+| `slippage` | 否 | Slippage as a fraction below 1 (0.005 = 0.5%, 0.05 = 5%). Values from 1 to below 100 are percentage points (1 = 1%, 5 = 5%). Defaults to 5%. |
 | `recipient` | 否 | Recipient of the position NFT. Defaults to active wallet. |
 | `deadline` | 否 | Unix timestamp deadline. Defaults to now + 30 minutes. |
 | `sqrtPriceX96` | 否 | Initial sqrtPriceX96 for pool creation. Required if pool doesn't exist. |
@@ -495,27 +495,27 @@ Mint a new SUNSWAP V4 concentrated liquidity position. Uses Permit2 for token au
 
 ### sunswap_v4_increase_liquidity
 
-Increase liquidity of an existing SUNSWAP V4 position. Uses Permit2 for token authorization. Requires token0/token1 for proper authorization. If only one amount is provided, calculates the other from position tick range.
+Increase liquidity of an existing SUNSWAP V4 position. Supply both currencies and their desired amounts in matching order. Checks the NFT pool key before Permit2 approval. Supports pools with zero hooks and the SunKit tick spacing for their fee tier. Slippage applies to each maximum spend.
 
-- 风险: `write, destructive`
+- 风险: `write, destructive, open-world`
 
 | 参数 | 必填 | 说明 / 默认行为 |
 | --- | --- | --- |
-| `network` | 否 | TRON network: mainnet or nile (default: mainnet) |
+| `network` | 否 | TRON network: mainnet or nile (defaults to the deployment network) |
 | `tokenId` | 是 | Token ID of the V4 position NFT. |
 | `token0` | 是 | Token0 contract address (base58). Required for authorization. |
 | `token1` | 是 | Token1 contract address (base58). Required for authorization. |
-| `fee` | 否 | Pool fee tier for lookup. Defaults to 500. |
-| `amount0Desired` | 否 | Desired additional amount of token0 (raw units). |
-| `amount1Desired` | 否 | Desired additional amount of token1 (raw units). |
-| `slippage` | 否 | Slippage tolerance (e.g. 0.005 for 0.5%). Defaults to 0.05 (5%). |
+| `fee` | 否 | Pool fee tier. Defaults to the fee recorded on the NFT. |
+| `amount0Desired` | 是 | Desired token0 amount in raw units. |
+| `amount1Desired` | 是 | Desired token1 amount in raw units. |
+| `slippage` | 否 | Slippage as a fraction below 1 (0.005 = 0.5%, 0.05 = 5%). Values from 1 to below 100 are percentage points (1 = 1%, 5 = 5%). Defaults to 5%. |
 | `deadline` | 否 | Unix timestamp deadline. Defaults to now + 30 minutes. |
 
 ### sunswap_v4_decrease_liquidity
 
 Decrease liquidity of an existing SUNSWAP V4 position. Withdrawn tokens are sent to the caller via CLOSE_CURRENCY action.
 
-- 风险: `write, destructive`
+- 风险: `write, destructive, open-world`
 
 | 参数 | 必填 | 说明 / 默认行为 |
 | --- | --- | --- |
@@ -525,16 +525,16 @@ Decrease liquidity of an existing SUNSWAP V4 position. Withdrawn tokens are sent
 | `token0` | 是 | Token0 contract address (base58). Required for pool lookup. |
 | `token1` | 是 | Token1 contract address (base58). Required for pool lookup. |
 | `fee` | 否 | Pool fee tier for lookup. Defaults to 500. |
-| `amount0Min` | 否 | Minimum token0 to receive. Defaults to 0 with slippage applied. |
-| `amount1Min` | 否 | Minimum token1 to receive. Defaults to 0 with slippage applied. |
-| `slippage` | 否 | Slippage tolerance (e.g. 0.005 for 0.5%). Defaults to 0.05 (5%). |
+| `amount0Min` | 否 | Hard minimum for the supplied token0, in raw units. At least one minimum must be positive. |
+| `amount1Min` | 否 | Hard minimum for the supplied token1, in raw units. At least one minimum must be positive. |
+| `slippage` | 否 | Accepted for compatibility. Withdrawal minimums are used exactly as supplied. |
 | `deadline` | 否 | Unix timestamp deadline. Defaults to now + 30 minutes. |
 
 ### sunswap_v4_collect
 
 Collect accrued fees from an existing SUNSWAP V4 position. Uses CLOSE_CURRENCY to collect all accumulated fees.
 
-- 风险: `write, destructive`
+- 风险: `write, destructive, open-world`
 
 | 参数 | 必填 | 说明 / 默认行为 |
 | --- | --- | --- |
@@ -547,7 +547,7 @@ Collect accrued fees from an existing SUNSWAP V4 position. Uses CLOSE_CURRENCY t
 
 ### sunswap_swap
 
-Execute a token swap on SUN.IO via the Universal Router. Automatically finds the best route, handles Permit2 approval/signing, and broadcasts the transaction. Only requires tokenIn, tokenOut, and amountIn.
+Automatically route a swap on SUN.IO. The input asset, output asset and raw input amount are checked against the route before wallet authorization.
 
 - 风险: `write, destructive, open-world`
 
@@ -556,5 +556,5 @@ Execute a token swap on SUN.IO via the Universal Router. Automatically finds the
 | `tokenIn` | 是 | Input token contract address (base58). Use TRX address for native TRX. |
 | `tokenOut` | 是 | Output token contract address (base58). |
 | `amountIn` | 是 | Amount of input token in raw units (e.g. '1000000' for 1 USDT with 6 decimals). |
-| `network` | 否 | TRON network: mainnet, nile, or shasta (default: mainnet) |
+| `network` | 否 | TRON network: mainnet or nile (defaults to the deployment network) |
 | `slippage` | 否 | Slippage tolerance as a decimal (e.g. 0.005 for 0.5%). Default: 0.005 |

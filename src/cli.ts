@@ -1,16 +1,18 @@
 #!/usr/bin/env node
 
-/**
- * Starts the CLI lazily so importing the CLI module does not parse configuration or start I/O.
- */
+import { runCli } from './server'
+import { sanitizeErrorText } from './utils/logging'
+
 export async function main(): Promise<void> {
-  const { runCli } = await import('./server')
   await runCli()
 }
 
 if (require.main === module) {
-  main().catch(() => {
-    console.error('Error starting server')
+  main().catch((error: unknown) => {
+    console.error(
+      'Error starting server:',
+      sanitizeErrorText(error instanceof Error ? error.message : String(error)),
+    )
     process.exit(1)
   })
 }

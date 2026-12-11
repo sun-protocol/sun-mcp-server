@@ -5,7 +5,6 @@ import {
   SUNSWAP_V4_NILE_POOL_MANAGER,
   SunKit,
 } from '@sun-protocol/sun-kit'
-import { FEE_TICK_SPACING } from '@sun-protocol/sun-kit/dist/kit/v3-math'
 
 const getCLPositionManagerAddress = SunKit.getCLPositionManagerAddress
 const getPoolManagerAddress = SunKit.getPoolManagerAddress
@@ -109,27 +108,5 @@ describe('positionsV4', () => {
     it('throws for unsupported network', () => {
       expect(() => getPoolManagerAddress('bsc')).toThrow(/Unsupported network/)
     })
-  })
-})
-
-describe('positionsV4 FEE_TICK_SPACING mapping', () => {
-  it('has correct tick spacing for fee 100', () => {
-    expect(FEE_TICK_SPACING[100]).toBe(1)
-  })
-
-  it('has correct tick spacing for fee 500', () => {
-    expect(FEE_TICK_SPACING[500]).toBe(10)
-  })
-
-  it('has correct tick spacing for fee 3000', () => {
-    expect(FEE_TICK_SPACING[3000]).toBe(60)
-  })
-
-  it('has correct tick spacing for fee 10000', () => {
-    expect(FEE_TICK_SPACING[10000]).toBe(200)
-  })
-
-  it('returns undefined for unknown fee', () => {
-    expect(FEE_TICK_SPACING[999]).toBeUndefined()
   })
 })

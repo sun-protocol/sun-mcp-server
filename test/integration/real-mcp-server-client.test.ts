@@ -39,8 +39,8 @@ interface ExtraParams {
   [key: string]: any
 }
 
-interface ToolCallResponse {
-  content: Array<{ type: string; text: string }>
+type ToolCallResponse = {
+  content: Array<{ type: 'text'; text: string }>
 }
 
 describe('MCP Tool Integration Tests with Direct Handler Calls (SUN.IO)', () => {
@@ -82,7 +82,14 @@ describe('MCP Tool Integration Tests with Direct Handler Calls (SUN.IO)', () => 
       }
 
       toolHandlers[mcpToolDefinition.name] = handler
-      mcpServer.tool(mcpToolDefinition.name, mcpToolDefinition.description, handler)
+      mcpServer.registerTool(
+        mcpToolDefinition.name,
+        {
+          description: mcpToolDefinition.description,
+          inputSchema: mcpToolDefinition.zodInputSchema ?? {},
+        },
+        (params) => handler({ params }),
+      )
     }
   })
 

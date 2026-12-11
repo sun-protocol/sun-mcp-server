@@ -32,9 +32,17 @@
  * ```
  */
 
+import { Worker } from 'node:worker_threads'
+import { documentWork } from './utils/documentWork'
 import { JSONPath } from 'jsonpath-plus'
 import { load as yamlLoad, dump as yamlDump } from 'js-yaml'
 import deepmerge from 'deepmerge'
+
+const UNSAFE_PROPERTY_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
+function isUnsafePropertyKey(key: string): boolean {
+  return UNSAFE_PROPERTY_KEYS.has(key)
+}
 
 /** Reject prototype setters on both sides before deepmerge copies any properties. */
 function assertSafeMergeInput(value: unknown): void {
@@ -90,9 +98,6 @@ export interface OverlayDoc {
  * OverlayApplier – core engine
  */
 export class OverlayApplier {
-  /** JSONPath‑plus options */
-  private readonly jpOptions: { resultType: 'all' } = { resultType: 'all' as const }
-
   /** Deep‑clone helper using structuredClone where available */
   private clone<T>(obj: T): T {
     // eslint-disable-next-line @typescript-eslint/ban-ts-comment
@@ -134,7 +139,7 @@ export class OverlayApplier {
   }
 
   /** Public API: apply overlay to target (both can be objects or text) */
-  apply(target: string | unknown, overlay: string | OverlayDoc): unknown {
+  apply(target: string | unknown, overlay: string | OverlayDoc, workLimit?: number): unknown {
     const overlayDoc: OverlayDoc =
       typeof overlay === 'string' ? this.parseOverlay(overlay) : overlay
     if (!overlayDoc.overlay)
@@ -146,151 +151,156 @@ export class OverlayApplier {
     let workingDoc: any = this.clone(targetObj)
 
     for (const action of overlayDoc.actions) {
-      workingDoc = this.applyAction(workingDoc, action)
+      workingDoc = this.applyAction(workingDoc, action, workLimit)
     }
     return workingDoc
   }
 
   /** Apply a single action and return the mutated document */
-  private applyAction(doc: any, action: Action): any {
+  private applyAction(doc: any, action: Action, workLimit?: number): any {
     const { target: expr, update, remove = false } = action
     if (!expr) throw new Error('Action is missing required "target" field')
 
-    try {
-      // First, find all matches in the document using JSONPath
-      const matches = JSONPath({ path: expr, json: doc, resultType: 'all' })
+    const matches = JSONPath({ path: expr, json: doc, resultType: 'all' }) as Array<{
+      parent: any
+      parentProperty: string | number | undefined
+      value: any
+    }>
 
-      // Per spec: if zero matches found, silently ignore (no-op)
-      if (!matches.length) return doc
+    // Per spec: if zero matches found, silently ignore (no-op)
+    if (!matches.length) return doc
+    if (workLimit !== undefined && matches.length > 2048)
+      throw new Error('OpenAPI overlay match limit exceeded')
 
-      // Special case for info section which gives direct property access
-      if (expr === '$.info' && update && typeof update === 'object') {
-        doc.info = deepmerge(doc.info, update as object)
-        return doc
-      }
-
-      // Special case for path operations that need direct access
-      if (
-        expr.startsWith('$.paths[') &&
-        expr.endsWith('].get') &&
-        update &&
-        typeof update === 'object'
-      ) {
-        // Extract the path from the expression
-        const pathMatch = expr.match(/\$\.paths\['([^']+)'\]/)
-        if (pathMatch) {
-          const path = pathMatch[1]
-          doc.paths[path].get = deepmerge(doc.paths[path].get, update as object)
-          return doc
-        }
-      }
-
-      // Special case for parameter updates that need to find by name
-      if (expr.includes('parameters[?(@.name==') && update && typeof update === 'object') {
-        // Extract path and param name from expression
-        const pathMatch = expr.match(/\$\.paths\['([^']+)'\]/)
-        const nameMatch = expr.match(/name=='([^']+)'/)
-
-        if (pathMatch && nameMatch) {
-          const path = pathMatch[1]
-          const paramName = nameMatch[1]
-          const method = expr.includes('.get.')
-            ? 'get'
-            : expr.includes('.post.')
-              ? 'post'
-              : expr.includes('.put.')
-                ? 'put'
-                : expr.includes('.delete.')
-                  ? 'delete'
-                  : 'get'
-
-          // Find the parameter and update it
-          const params = doc.paths[path][method].parameters
-          const paramIndex = params.findIndex((p: any) => p.name === paramName)
-
-          if (paramIndex !== -1) {
-            params[paramIndex] = deepmerge(params[paramIndex], update as object)
-          }
-
-          return doc
-        }
-      }
-
-      // Process matches using standard JSONPath for other cases
+    if (remove === true) {
+      const arrayRemovals = new Map<unknown[], Set<number>>()
       for (const match of matches) {
-        if (!match.path || !Array.isArray(match.path)) continue
+        const { parent, parentProperty } = match
+        if (!parent || parentProperty === undefined || parentProperty === null) continue
 
-        // Get the parent path and key
-        const parentPath = match.path.slice(0, -1)
-        const key = match.path[match.path.length - 1]
+        if (Array.isArray(parent)) {
+          const index = Number(parentProperty)
+          if (Number.isInteger(index) && index >= 0) {
+            let indices = arrayRemovals.get(parent)
+            if (!indices) {
+              indices = new Set<number>()
+              arrayRemovals.set(parent, indices)
+            }
+            indices.add(index)
+          }
+        } else if (typeof parent === 'object' && !isUnsafePropertyKey(String(parentProperty))) {
+          delete (parent as Record<string, unknown>)[String(parentProperty)]
+        }
+      }
 
-        // Find the parent object/array that contains the node we want to modify
-        const parentRef = JSONPath({
-          path: this.toJsonPath(parentPath),
-          json: doc,
-          resultType: 'value',
-        })[0]
-        if (!parentRef) continue
+      for (const [arr, indices] of arrayRemovals) {
+        for (const index of [...indices].sort((a, b) => b - a)) {
+          if (index < arr.length) {
+            arr.splice(index, 1)
+          }
+        }
+      }
+      return doc
+    }
 
-        // Handle 'remove' action - delete the node from its parent
-        if (remove === true) {
-          if (Array.isArray(parentRef)) {
-            parentRef.splice(Number(key), 1)
-          } else if (typeof parentRef === 'object' && parentRef !== null) {
-            delete parentRef[key]
+    if (update !== undefined) {
+      const arrayMerge = (dest: unknown[], src: unknown[]) => dest.concat(src)
+      let remaining = workLimit
+      if (remaining !== undefined) {
+        remaining -= documentWork(update, remaining, 'OpenAPI overlay update') * matches.length
+        if (remaining < 0) throw new Error('OpenAPI overlay update expansion limit exceeded')
+      }
+      for (const match of matches) {
+        const { parent, parentProperty } = match
+        if (remaining !== undefined) {
+          const current = parent ? parent[parentProperty!] : doc
+          remaining -= documentWork(current, remaining, 'OpenAPI overlay merge')
+        }
+        if (!parent) {
+          if (Array.isArray(doc)) {
+            doc.push(update)
+          } else if (
+            typeof doc === 'object' &&
+            doc !== null &&
+            typeof update === 'object' &&
+            update !== null &&
+            !Array.isArray(update)
+          ) {
+            doc = deepmerge(doc, update as object, { arrayMerge })
+          } else {
+            doc = update
           }
           continue
         }
 
-        // Handle 'update' action if remove is false
-        if (update !== undefined) {
-          const targetNode = match.value
+        if (
+          parentProperty === undefined ||
+          parentProperty === null ||
+          isUnsafePropertyKey(String(parentProperty))
+        ) {
+          continue
+        }
 
-          if (Array.isArray(targetNode)) {
-            // For arrays, append the update value
-            targetNode.push(update)
-          } else if (typeof targetNode === 'object' && targetNode !== null) {
-            // For objects, deep merge the properties
-            const merged = deepmerge(targetNode, update as object, {
-              arrayMerge: (dest, src) => dest.concat(src),
-            })
-
-            // Update the parent reference to the merged object
-            if (Array.isArray(parentRef)) {
-              parentRef[Number(key)] = merged
-            } else {
-              parentRef[key] = merged
-            }
-          } else {
-            // For primitive values, just replace them with the update
-            if (Array.isArray(parentRef)) {
-              parentRef[Number(key)] = update
-            } else {
-              parentRef[key] = update
-            }
-          }
+        const targetNode = parent[parentProperty]
+        if (Array.isArray(targetNode)) {
+          targetNode.push(update)
+        } else if (
+          typeof targetNode === 'object' &&
+          targetNode !== null &&
+          typeof update === 'object' &&
+          update !== null &&
+          !Array.isArray(update)
+        ) {
+          parent[parentProperty] = deepmerge(targetNode, update as object, { arrayMerge })
+        } else {
+          parent[parentProperty] = update
         }
       }
-    } catch (err) {
-      // Log error but don't throw - non-fatal per spec
-      console.error(`Error applying overlay action with target ${expr}:`, err)
     }
 
     return doc
   }
+}
 
-  /** Convert JSONPath array back to string form */
-  private toJsonPath(arr: (string | number)[]): string {
-    if (!arr.length) return '$'
-    return arr
-      .map((seg, idx) => {
-        if (idx === 0) return '$'
-        if (typeof seg === 'number') return `[${seg}]`
-        return /^[a-zA-Z_][\w$]*$/.test(seg as string)
-          ? `.${seg}`
-          : `["${String(seg).replace(/"/g, '\\"')}"]`
+// JSONPath evaluates the entire selector before returning matches, so a match-count check
+// alone cannot bound it. Run low-trust actions outside the server isolate.
+const OVERLAY_WORK_LIMIT = 8 * 1024 * 1024
+export async function applyBoundedOverlay(
+  target: unknown,
+  overlay: OverlayDoc,
+  timeoutMs: number,
+): Promise<unknown> {
+  if (overlay.actions.length > 128) throw new Error('OpenAPI overlay action limit exceeded')
+  documentWork(overlay, OVERLAY_WORK_LIMIT, 'OpenAPI overlay')
+  documentWork(target, OVERLAY_WORK_LIMIT, 'OpenAPI overlay target')
+  const entry = require.resolve('./overlay-worker')
+  const worker = new Worker(entry, {
+    workerData: { target, overlay, workLimit: OVERLAY_WORK_LIMIT },
+    resourceLimits: { maxOldGenerationSizeMb: 64, maxYoungGenerationSizeMb: 8 },
+    execArgv: entry.endsWith('.ts') ? ['--require', 'ts-node/register/transpile-only'] : [],
+  })
+  try {
+    return await new Promise((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error('OpenAPI overlay time limit exceeded')),
+        timeoutMs,
+      )
+      worker.once('message', (message) => {
+        clearTimeout(timer)
+        if ('error' in message) reject(new Error(message.error))
+        else resolve(message.result)
       })
-      .join('')
+      worker.once('error', (error) => {
+        clearTimeout(timer)
+        reject(error)
+      })
+      worker.once('exit', () => {
+        clearTimeout(timer)
+        reject(new Error('OpenAPI overlay worker exited before returning a result'))
+      })
+    })
+  } finally {
+    await worker.terminate()
   }
 }
 

@@ -17,7 +17,7 @@
 ### 钱包与余额
 
 - `sunswap_get_wallet_address` — 获取当前 TRON 钱包地址
-- `sunswap_get_balances` — 查询 TRX 和 TRC20 余额
+- `sunswap_get_balances` — 查询 TRX 和 TRC20 余额。单次最多 16 项，重复资产只查一次。30 秒后停止发起新查询，已发出的 RPC 仍按提供方的超时设置结束。
 
 ### 价格与报价
 
@@ -43,14 +43,14 @@
 
 ### V3 流动性
 
-所有 V3 工具支持智能参数自动计算：
+V3 仓位工具的金额和价格区间要求如下。
 
 | 参数 | 铸造 (Mint) | 增加 (Increase) | 减少 (Decrease) |
 |------|-------------|-----------------|-----------------|
 | `fee` | 默认 3000 | 默认 3000 | 默认 3000 |
 | `tickLower`/`tickUpper` | 自动：currentTick ± 50×tickSpacing | 从仓位读取 | 不适用 |
-| 单边输入 | 自动通过 V3 数学计算另一边 | 同上（需 token0/token1/fee） | 不适用 |
-| `amountMin` | desired × 95% | desired × 95% | 从 `getAmountsForLiquidity` × 95% |
+| 期望投入金额 | 两侧均须提供正整数 | 同建仓 | 不适用 |
+| `amountMin` | 对填入的正数金额取 95% 并向上取整 | 同建仓 | 按池中币种顺序显式提供两侧下限 |
 | `recipient` | 默认：钱包地址 | 不适用 | 不适用 |
 | `deadline` | 默认：当前时间 + 30 分钟 | 同上 | 同上 |
 
